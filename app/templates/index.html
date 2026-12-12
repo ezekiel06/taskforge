@@ -1,6 +1,9 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>taskforge</title></head>
+<head>
+  <meta charset="utf-8"><title>taskforge</title>
+  <script src="/static/reorder.js" defer></script>
+</head>
 <body>
   {#- One Delete form for open and completed tasks, so the popup text can't drift apart. -#}
   {% macro delete_form(task) -%}
@@ -34,7 +37,7 @@
   {% if open_tasks %}
   <ul id="tasks">
     {% for task in open_tasks %}
-    <li>
+    <li draggable="true" data-id="{{ task.id }}">
       <strong>{{ task.text }}</strong>
       {% if task.notes %}<p class="notes">{{ task.notes }}</p>{% endif %}
       <form method="post" action="/tasks/{{ task.id }}/done">

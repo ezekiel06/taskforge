@@ -465,14 +465,16 @@ def test_done_written_to_db_file(tmp_path):
     assert rows == [("on disk", 1)]
 
 
-# ---------- no JavaScript ----------
+# ---------- no JavaScript for mark done ----------
 
-def test_page_has_no_script_tags(client):
+def test_page_has_no_script_tags_except_reorder_file(client):
+    """Mark done is plain forms. The one script tag on the page is the drag-and-drop file."""
     a = add(client, "one")
     add(client, "two")
     done(client, a)
     for page in (client.get("/").text, client.post("/tasks/999/done", follow_redirects=False).text):
-        assert "<script" not in page.lower()
+        assert page.lower().count("<script") == 1
+        assert '<script src="/static/reorder.js" defer></script>' in page
         assert "onclick" not in page.lower()
 
 

@@ -43,14 +43,28 @@ def assert_redirect(r):
 
 
 class _Attrs(HTMLParser):
-    """Collects every on...= attribute on real HTML tags (escaped task text is not a tag)."""
+    """Collects every on...= attribute and every <script> tag (with its attributes and any code
+    written inside it) on real HTML tags (escaped task text is not a tag)."""
 
     def __init__(self):
         super().__init__()
         self.handlers = []
+        self.scripts = []
+        self._in_script = False
 
     def handle_starttag(self, tag, attrs):
         self.handlers += [(tag, k, v) for k, v in attrs if k.startswith("on")]
+        if tag == "script":
+            self.scripts.append([dict(attrs), ""])
+            self._in_script = True
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self._in_script = False
+
+    def handle_data(self, data):
+        if self._in_script:
+            self.scripts[-1][1] += data
 
 
 def event_handlers(page):
@@ -249,13 +263,24 @@ def test_every_task_has_a_delete_form_with_popup(client):
     assert page.count(">Delete</button>") == 2
 
 
-def test_only_javascript_is_the_delete_popup(client):
-    """No <script> tags and no inline handlers other than the delete confirm."""
+REORDER_SCRIPT = [[{"src": "/static/reorder.js", "defer": None}, ""]]
+
+
+def page_scripts(page):
+    p = _Attrs()
+    p.feed(page)
+    return p.scripts
+
+
+def test_only_javascript_is_the_delete_popup_and_reorder_file(client):
+    """The only JavaScript: the delete confirm (inline) and the drag-and-drop file
+    app/static/reorder.js, loaded once, with no code written into the page itself."""
     a = add(client, "<script>alert(1)</script>", '" onsubmit="alert(2)')
     add(client, "plain")
     client.post(f"/tasks/{a}/done", follow_redirects=False)
     for page in (client.get("/").text, delete(client, 999).text):
-        assert "<script" not in page.lower()
+        assert page_scripts(page) == REORDER_SCRIPT
+        assert page.lower().count("<script") == 1  # the escaped task text is not a tag
         assert event_handlers(page) == [("form", "onsubmit", CONFIRM)] * 2
 
 

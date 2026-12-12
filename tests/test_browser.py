@@ -129,7 +129,9 @@ def test_task_text_shown_as_plain_text(page: Page, live_server):
     item = page.locator("#tasks li")
     expect(item.locator("strong")).to_have_text("<script>alert(1)</script>")
     expect(item).to_contain_text('<img src=x onerror="alert(2)">')
-    expect(page.locator("script")).to_have_count(0)
+    # The only script on the page is the drag-and-drop file, not anything from the task.
+    expect(page.locator("script")).to_have_count(1)
+    expect(page.locator('script[src="/static/reorder.js"]')).to_have_count(1)
     expect(page.locator("img")).to_have_count(0)
     assert dialogs == []
 
@@ -298,3 +300,122 @@ def test_edit_save_blank_is_rejected(page: Page, live_server):
 
     page.goto(f"{live_server}/")
     expect(page.locator("#tasks li")).to_contain_text("Keep this name")
+
+
+# ---------- reorder by drag-and-drop ----------
+
+def _drag(page: Page, text: str, onto: str, half: str) -> None:
+    """Drag the open task `text` onto the top or bottom half of the open task `onto`, and wait
+    for the server to answer the save."""
+    target = page.locator("#tasks li", has_text=onto)
+    box = target.bounding_box()
+    y = 3 if half == "top" else box["height"] - 3
+    with page.expect_response(lambda r: r.url.endswith("/tasks/reorder")) as saved:
+        page.locator("#tasks li", has_text=text).drag_to(target, target_position={"x": 5, "y": y})
+    assert saved.value.status == 204
+
+
+def test_drag_to_reorder_survives_reload(page: Page, live_server):
+    page.goto(f"{live_server}/")
+    for text in ("First", "Second", "Third"):
+        add_task(page, text)
+    expect(page.locator("#tasks li strong")).to_have_text(["First", "Second", "Third"])
+
+    _drag(page, "Third", onto="First", half="top")  # bottom task to the top
+    expect(page.locator("#tasks li strong")).to_have_text(["Third", "First", "Second"])
+    page.reload()  # saved in the database, not just moved on screen
+    expect(page.locator("#tasks li strong")).to_have_text(["Third", "First", "Second"])
+
+    _drag(page, "Third", onto="Second", half="bottom")  # top task to the bottom
+    page.reload()
+    expect(page.locator("#tasks li strong")).to_have_text(["First", "Second", "Third"])
+
+    _drag(page, "First", onto="Second", half="bottom")  # swap the top two
+    page.reload()
+    expect(page.locator("#tasks li strong")).to_have_text(["Second", "First", "Third"])
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+
+def test_reorder_with_completed_tasks(page: Page, live_server):
+    """Completed tasks aren't part of the drag list and stay where they were."""
+    page.goto(f"{live_server}/")
+    for text in ("Open A", "Done X", "Open B", "Done Y"):
+        add_task(page, text)
+    for text in ("Done X", "Done Y"):
+        submit_and_wait(page, page.locator("#tasks li", has_text=text).get_by_role("button", name="Mark done"))
+    expect(page.locator("#completed li[draggable]")).to_have_count(0)
+
+    _drag(page, "Open B", onto="Open A", half="top")
+    page.reload()
+    expect(page.locator("#tasks li strong")).to_have_text(["Open B", "Open A"])
+    expect(page.locator("#completed li s")).to_have_text(["Done X", "Done Y"])
+
+
+def test_drop_in_same_place_sends_nothing(page: Page, live_server):
+    page.goto(f"{live_server}/")
+    add_task(page, "Stay")
+    add_task(page, "Put")
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    target = page.locator("#tasks li", has_text="Stay")
+    page.locator("#tasks li", has_text="Stay").drag_to(target, target_position={"x": 5, "y": 3})
+    page.wait_for_timeout(500)  # give a (wrong) save time to start
+    assert posts == []
+    expect(page.locator("#tasks li strong")).to_have_text(["Stay", "Put"])
+
+
+def test_refused_order_reloads_saved_order(page: Page, live_server):
+    """If the page is out of date (a task was deleted in another tab), the server refuses the
+    order and the page reloads to show what is really saved."""
+    page.goto(f"{live_server}/")
+    for text in ("Apple", "Banana", "Cherry"):
+        add_task(page, text)
+    # Delete "Banana" behind this page's back, as another tab would.
+    page.request.post(f"{live_server}/tasks/{_task_id(page, 'Banana')}/delete")
+
+    with page.expect_response(lambda r: r.url.endswith("/tasks/reorder")) as refused:
+        page.locator("#tasks li", has_text="Cherry").drag_to(
+            page.locator("#tasks li", has_text="Apple"), target_position={"x": 5, "y": 3}
+        )
+    assert refused.value.status == 422
+    expect(page.locator("#tasks li strong")).to_have_text(["Apple", "Cherry"])  # reloaded from the server
+
+
+@pytest.mark.parametrize("drop_on", [None, "h1"], ids=["escape", "outside-list"])
+def test_cancelled_drag_puts_task_back_and_sends_nothing(page: Page, live_server, drop_on):
+    """Start dragging a task over another one, then cancel: the task goes back to where it was
+    and no order is saved. Escape ends a drag with no drop at all; letting go outside the list
+    drops it somewhere else (here the page heading). Playwright's mouse can't hold a drag
+    half-way, so this sends the browser's own drag events, in the order a real drag makes them."""
+    page.goto(f"{live_server}/")
+    for text in ("First", "Second", "Third"):
+        add_task(page, text)
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+
+    page.evaluate(
+        """(dropOn) => {
+            const third = [...document.querySelectorAll('#tasks li')].find(li => li.textContent.includes('Third'));
+            const first = [...document.querySelectorAll('#tasks li')].find(li => li.textContent.includes('First'));
+            const data = new DataTransfer();
+            const fire = (el, type, y) => el.dispatchEvent(
+                new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: data, clientY: y}));
+            fire(third, 'dragstart', 0);
+            fire(first, 'dragover', first.getBoundingClientRect().top + 2);  // top half of First
+            window.__midDrag = [...document.querySelectorAll('#tasks li strong')].map(s => s.textContent);
+            if (dropOn) fire(document.querySelector(dropOn), 'drop', 0);
+            fire(third, 'dragend', 0);
+        }""",
+        drop_on,
+    )
+    # Mid-drag, the list showed the task in its new spot; after the cancel it is back.
+    assert page.evaluate("window.__midDrag") == ["Third", "First", "Second"]
+    expect(page.locator("#tasks li strong")).to_have_text(["First", "Second", "Third"])
+    page.wait_for_timeout(500)  # give a (wrong) save time to start
+    assert posts == []
+    page.reload()
+    expect(page.locator("#tasks li strong")).to_have_text(["First", "Second", "Third"])
+
+
+def _task_id(page: Page, text: str) -> str:
+    return page.locator("#tasks li", has_text=text).get_attribute("data-id")
