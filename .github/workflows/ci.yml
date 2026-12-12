@@ -1,5 +1,6 @@
 # Runs on every pull request and every push to main.
-# Both jobs must pass before a PR can merge (enforced by a GitHub ruleset).
+# A failing job marks the PR red. Only jobs listed as required checks in the
+# GitHub ruleset actually block a merge.
 name: ci
 
 on:
@@ -7,9 +8,9 @@ on:
   push:
     branches: [main]
 
+# Read-only by default. Only the gitleaks job gets more (see below).
 permissions:
   contents: read
-  pull-requests: write   # lets gitleaks comment on a PR if it finds a secret
 
 jobs:
   tests:
@@ -22,8 +23,27 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: pytest
 
+  # Checks requirements.txt (and everything it pulls in) against the
+  # PyPI/OSV vulnerability database. Fails the build on any known vulnerability.
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false   # the audit needs no git access; don't leave a token on disk
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'   # same Python as the tests job
+      # Pinned to the full commit of release v1.1.0: a tag can be moved, a commit can't.
+      - uses: pypa/gh-action-pip-audit@1220774d901786e6f652ae159f7b6bc8fea6d266 # v1.1.0
+        with:
+          inputs: requirements.txt
+
   gitleaks:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write   # lets gitleaks comment on a PR if it finds a secret
     steps:
       - uses: actions/checkout@v6
         with:
