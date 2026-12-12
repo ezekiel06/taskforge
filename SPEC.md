@@ -1,6 +1,6 @@
 # Spec: taskforge (Agentic SDLC Pilot)
 
-Status: v1.2, approved by Zeke 2026-12-12. Changes need a new version + backup.
+Status: v1.3, approved by Zeke 2026-12-12. Changes need a new version + backup.
 Purpose: a small app used to build and test a reusable, agent-driven software development lifecycle (SDLC). The app is the test subject; the pipeline is the real goal.
 
 ## 1. What the app does (v1)
@@ -19,6 +19,7 @@ Single user. No login in v1. Logins are planned as v2 (the second trip through t
 - Sharing tasks, multiple users
 - A full JavaScript front end (small JavaScript for the delete popup and drag-and-drop is allowed)
 - Cloud hosting (possible later upgrade)
+- Request size limit: reject very large form submissions before they fully arrive (possible later upgrade; low risk for one user)
 
 ## 3. Tech stack (decided)
 | Part | Choice | Plain meaning |
@@ -67,6 +68,7 @@ Single user. No login in v1. Logins are planned as v2 (the second trip through t
 - Kept agent extras: "All tasks are done." message and crossed-out completed tasks (Zeke, 2026-12-12)
 - Bad task IDs may show a plain-text error (Zeke, 2026-12-12)
 - CSRF protection is required in v2, when logins arrive (Zeke, 2026-12-12)
+- Request size limit deferred to later; low risk for one user (Zeke, 2026-12-12)
 
 ## 8. Open questions
 None.
