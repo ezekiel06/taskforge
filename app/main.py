@@ -1,13 +1,51 @@
-"""taskforge: skeleton only. Features get built from SPEC.md through the pipeline."""
+"""taskforge: a small task list. Features get built from SPEC.md through the pipeline."""
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field, ValidationError
+
+from app import db
 
 BASE = Path(__file__).parent
-app = FastAPI(title="taskforge")
+TEXT_MAX = 200
+NOTES_MAX = 2000
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init_db()
+    yield
+
+
+app = FastAPI(title="taskforge", lifespan=lifespan)
 templates = Jinja2Templates(directory=BASE / "templates")
+
+
+class TaskIn(BaseModel):
+    """A new task. Text is required; notes are optional. Whitespace is trimmed."""
+
+    text: str = Field(min_length=1, max_length=TEXT_MAX)
+    notes: str = Field(default="", max_length=NOTES_MAX)
+
+    model_config = {"str_strip_whitespace": True}
+
+
+def render_index(request: Request, error: str = "", form: dict | None = None, status_code: int = 200):
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={
+            "tasks": db.list_tasks(),
+            "error": error,
+            "form": form or {"text": "", "notes": ""},
+            "text_max": TEXT_MAX,
+            "notes_max": NOTES_MAX,
+        },
+        status_code=status_code,
+    )
 
 
 @app.get("/health")
@@ -17,4 +55,22 @@ def health() -> dict:
 
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html", context={})
+    return render_index(request)
+
+
+@app.post("/tasks", response_class=HTMLResponse)
+def create_task(request: Request, text: str = Form(""), notes: str = Form("")):
+    try:
+        task = TaskIn(text=text, notes=notes)
+    except ValidationError as exc:
+        bad_fields = {err["loc"][0] for err in exc.errors()}
+        messages = []
+        if "text" in bad_fields:
+            messages.append(f"Task text is required and must be 1-{TEXT_MAX} characters.")
+        if "notes" in bad_fields:
+            messages.append(f"Notes can be up to {NOTES_MAX} characters.")
+        error = " ".join(messages)
+        return render_index(request, error=error, form={"text": text[:TEXT_MAX], "notes": notes[:NOTES_MAX]}, status_code=422)
+    db.add_task(task.text, task.notes)
+    # 303 = "go look at the main page now", so a browser refresh won't re-submit the form.
+    return RedirectResponse(url="/", status_code=303)
