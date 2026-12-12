@@ -1,4 +1,7 @@
 -r requirements.txt
 pytest
 httpx
+# Real-browser tests (tests/test_browser.py): drives headless Chromium.
+# Capped below 1.0 so a surprise major release can't change what CI downloads.
+pytest-playwright>=0.10,<1
 pre-commit
