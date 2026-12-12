@@ -1,0 +1,14 @@
+# Keep these out of the image: secrets, local tools, history and data.
+.env
+.env.*
+.venv/
+backups/
+.git/
+# Database files in any folder, including SQLite's temporary side files.
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+# Python's compiled-file cache from local runs (app/__pycache__ would
+# otherwise be copied in along with the code).
+**/__pycache__/
