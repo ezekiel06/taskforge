@@ -1,11 +1,13 @@
 """taskforge: a small task list. Features get built from SPEC.md through the pipeline."""
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import FastAPI, Form, Path as PathParam, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, StrictInt, ValidationError
 
 from app import db
 
@@ -24,6 +26,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="taskforge", lifespan=lifespan)
 templates = Jinja2Templates(directory=BASE / "templates")
+# The page's small JavaScript files (app/static/reorder.js).
+app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 
 class TaskIn(BaseModel):
@@ -168,3 +172,22 @@ def edit_task(
     if not db.update_task(task_id, task.text, task.notes):
         return _not_found(request)
     return RedirectResponse(url="/", status_code=303)
+
+
+class ReorderIn(BaseModel):
+    """The new top-to-bottom order of the open tasks, sent by the drag-and-drop script.
+
+    Each id must be a whole number (not text like "3", not true/false) in the valid id range.
+    """
+
+    ids: list[Annotated[StrictInt, Field(ge=1, le=ID_MAX)]]
+
+
+@app.post("/tasks/reorder")
+def reorder_tasks(order: ReorderIn):
+    # Must list exactly the open tasks: none missing, none extra, none twice, no completed ones.
+    if not db.reorder_open_tasks(order.ids):
+        return PlainTextResponse(
+            "That order doesn't match the open tasks. Reload the page and try again.", status_code=422
+        )
+    return Response(status_code=204)  # saved; nothing to send back
