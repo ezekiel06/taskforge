@@ -5,3 +5,6 @@ httpx
 # Capped below 1.0 so a surprise major release can't change what CI downloads.
 pytest-playwright>=0.10,<1
 pre-commit
+# Reads the k3s files in k8s/ (tests/test_k8s_manifests.py). Already installed
+# as part of pre-commit; listed so the tests don't rely on that.
+pyyaml
