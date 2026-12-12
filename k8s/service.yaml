@@ -1,0 +1,18 @@
+# A stable name and address for the app inside k3s.
+# ClusterIP means it is not opened to the network. You reach it from this PC
+# with "kubectl port-forward", which listens on localhost only
+# (see k8s/README.md). v1 has no login, so it must stay that way.
+apiVersion: v1
+kind: Service
+metadata:
+  name: taskforge
+  labels:
+    app: taskforge
+spec:
+  type: ClusterIP
+  selector:
+    app: taskforge
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

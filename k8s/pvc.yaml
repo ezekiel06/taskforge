@@ -1,0 +1,16 @@
+# Disk space for /data, where the SQLite database file lives, so tasks
+# survive restarts and new images.
+# No storageClassName: k3s's default storage (local-path) is used, which keeps
+# the files on the WSL Ubuntu disk.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: taskforge-data
+  labels:
+    app: taskforge
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
