@@ -1,0 +1,7 @@
+# Runs gitleaks (secret scanner) before every commit.
+# Run `pre-commit autoupdate` to move to the newest gitleaks version.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.24.2
+    hooks:
+      - id: gitleaks
