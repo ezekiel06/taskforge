@@ -16,11 +16,16 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v7
+      # Pinned to full commits (same as the pip-audit job): a tag can be moved, a commit can't.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false   # tests need no git access; don't leave a token on disk
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
       - run: pip install -r requirements-dev.txt
+      # Headless Chromium plus the Linux libraries it needs, for tests/test_browser.py.
+      - run: python -m playwright install --with-deps chromium
       - run: pytest
 
   # Checks requirements.txt and requirements-dev.txt (and everything they pull
