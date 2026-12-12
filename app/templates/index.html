@@ -3,6 +3,32 @@
 <head><meta charset="utf-8"><title>taskforge</title></head>
 <body>
   <h1>taskforge</h1>
-  <p>Skeleton is running. Features come next.</p>
+
+  <form method="post" action="/tasks">
+    {% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}
+    <p>
+      <label for="text">Task</label><br>
+      <input id="text" name="text" type="text" required maxlength="{{ text_max }}" value="{{ form.text }}">
+    </p>
+    <p>
+      <label for="notes">Notes (optional)</label><br>
+      <textarea id="notes" name="notes" maxlength="{{ notes_max }}">{{ form.notes }}</textarea>
+    </p>
+    <button type="submit">Add task</button>
+  </form>
+
+  <h2>Tasks</h2>
+  {% if tasks %}
+  <ul id="tasks">
+    {% for task in tasks %}
+    <li>
+      <strong>{{ task.text }}</strong>
+      {% if task.notes %}<p class="notes">{{ task.notes }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>No tasks yet.</p>
+  {% endif %}
 </body>
 </html>
