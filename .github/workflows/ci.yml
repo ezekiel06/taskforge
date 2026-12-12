@@ -62,7 +62,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # Builds the Docker image, starts it with a data volume, and checks that
-  # /health answers. Not a required check unless added to the ruleset.
+  # /health answers. Keep the job name "docker-build": it is a required check
+  # in the GitHub ruleset.
   docker-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
