@@ -2,6 +2,12 @@
 <html lang="en">
 <head><meta charset="utf-8"><title>taskforge</title></head>
 <body>
+  {#- One Delete form for open and completed tasks, so the popup text can't drift apart. -#}
+  {% macro delete_form(task) -%}
+  <form method="post" action="/tasks/{{ task.id }}/delete" onsubmit="return confirm('Are you sure?')">
+        <button type="submit">Delete</button>
+      </form>
+  {%- endmacro %}
   <h1>taskforge</h1>
   {% if page_error %}<p role="alert" class="error">{{ page_error }}</p>{% endif %}
 
@@ -28,6 +34,7 @@
       <form method="post" action="/tasks/{{ task.id }}/done">
         <button type="submit">Mark done</button>
       </form>
+      {{ delete_form(task) }}
     </li>
     {% endfor %}
   </ul>
@@ -47,6 +54,7 @@
       <form method="post" action="/tasks/{{ task.id }}/not-done">
         <button type="submit">Mark not done</button>
       </form>
+      {{ delete_form(task) }}
     </li>
     {% endfor %}
   </ul>
