@@ -20,9 +20,19 @@ def init_db() -> None:
             """CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 text TEXT NOT NULL,
-                notes TEXT NOT NULL DEFAULT ''
+                notes TEXT NOT NULL DEFAULT '',
+                done INTEGER NOT NULL DEFAULT 0
             )"""
         )
+        # Databases created before "mark done" existed lack the column: add it once.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)")}
+        if "done" not in columns:
+            try:
+                conn.execute("ALTER TABLE tasks ADD COLUMN done INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError as exc:
+                # Another process starting at the same moment may have added it first.
+                if "duplicate column name" not in str(exc):
+                    raise
 
 
 def add_task(text: str, notes: str) -> None:
@@ -32,5 +42,12 @@ def add_task(text: str, notes: str) -> None:
 
 def list_tasks() -> list[dict]:
     with closing(connect()) as conn:
-        rows = conn.execute("SELECT id, text, notes FROM tasks ORDER BY id").fetchall()
-    return [dict(r) for r in rows]
+        rows = conn.execute("SELECT id, text, notes, done FROM tasks ORDER BY id").fetchall()
+    return [{**dict(r), "done": bool(r["done"])} for r in rows]
+
+
+def set_done(task_id: int, done: bool) -> bool:
+    """Mark a task done or not done. Returns False if no task has that id."""
+    with closing(connect()) as conn, conn:
+        cur = conn.execute("UPDATE tasks SET done = ? WHERE id = ?", (int(done), task_id))
+    return cur.rowcount == 1
