@@ -87,10 +87,15 @@ def create_task(request: Request, text: str = Form(""), notes: str = Form("")):
     return RedirectResponse(url="/", status_code=303)
 
 
+def _not_found(request: Request):
+    """Re-render the main page with a 404 and a plain message."""
+    return render_index(request, page_error="That task doesn't exist (it may have been deleted).", status_code=404)
+
+
 def _set_done_or_404(request: Request, task_id: int, done: bool):
     """Set a task's done flag and redirect home, or re-render the page with a 404 if it doesn't exist."""
     if not db.set_done(task_id, done):
-        return render_index(request, page_error="That task doesn't exist (it may have been deleted).", status_code=404)
+        return _not_found(request)
     return RedirectResponse(url="/", status_code=303)
 
 
@@ -102,3 +107,11 @@ def mark_done(request: Request, task_id: int = PathParam(ge=1, le=ID_MAX)):
 @app.post("/tasks/{task_id}/not-done", response_class=HTMLResponse)
 def mark_not_done(request: Request, task_id: int = PathParam(ge=1, le=ID_MAX)):
     return _set_done_or_404(request, task_id, False)
+
+
+@app.post("/tasks/{task_id}/delete", response_class=HTMLResponse)
+def delete_task_route(request: Request, task_id: int = PathParam(ge=1, le=ID_MAX)):
+    # The "Are you sure?" popup runs in the browser; by the time this runs, the user said OK.
+    if not db.delete_task(task_id):
+        return _not_found(request)
+    return RedirectResponse(url="/", status_code=303)

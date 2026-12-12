@@ -164,3 +164,62 @@ def test_mark_not_done(page: Page, live_server):
     expect(page.locator("#tasks")).to_contain_text("Pay rent")
     expect(page.locator("#completed")).to_have_count(0)
     expect(page.get_by_text("No completed tasks.")).to_be_visible()
+
+
+def _answer_popup(page: Page, accept: bool) -> list:
+    """Answer the next 'Are you sure?' popup with OK (accept) or Cancel; return the messages seen."""
+    seen = []
+
+    def handle(dialog):
+        seen.append((dialog.type, dialog.message))
+        dialog.accept() if accept else dialog.dismiss()
+
+    page.once("dialog", handle)
+    return seen
+
+
+@pytest.mark.parametrize("where", ["open", "completed"])
+def test_delete_ok_removes_task(page: Page, live_server, where):
+    page.goto(f"{live_server}/")
+    add_task(page, "Delete me", "old notes")
+    add_task(page, "Keep me")
+    list_id = "#tasks"
+    if where == "completed":
+        submit_and_wait(page, page.locator("#tasks li", has_text="Delete me").get_by_role("button", name="Mark done"))
+        list_id = "#completed"
+
+    seen = _answer_popup(page, accept=True)
+    submit_and_wait(page, page.locator(f"{list_id} li", has_text="Delete me").get_by_role("button", name="Delete"))
+    assert seen == [("confirm", "Are you sure?")]
+
+    page.reload()  # gone from the database, not just from the screen
+    expect(page.get_by_text("Delete me")).to_have_count(0)
+    expect(page.get_by_text("old notes")).to_have_count(0)
+    expect(page.locator("#tasks li")).to_have_count(1)
+    expect(page.locator("#tasks")).to_contain_text("Keep me")
+    expect(page.locator("#completed")).to_have_count(0)
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+
+@pytest.mark.parametrize("where", ["open", "completed"])
+def test_delete_cancel_keeps_task(page: Page, live_server, where):
+    page.goto(f"{live_server}/")
+    add_task(page, "Not deleted", "still here")
+    list_id = "#tasks"
+    if where == "completed":
+        submit_and_wait(page, page.locator("#tasks li", has_text="Not deleted").get_by_role("button", name="Mark done"))
+        list_id = "#completed"
+
+    requests = []
+    page.on("request", lambda r: requests.append((r.method, r.url)))
+    seen = _answer_popup(page, accept=False)
+    page.locator(f"{list_id} li", has_text="Not deleted").get_by_role("button", name="Delete").click()
+    assert seen == [("confirm", "Are you sure?")]
+    page.wait_for_timeout(500)  # give a (wrong) form submission time to start
+    assert requests == []  # Cancel sent nothing to the server
+
+    page.reload()
+    item = page.locator(f"{list_id} li")
+    expect(item).to_have_count(1)
+    expect(item).to_contain_text("Not deleted")
+    expect(item).to_contain_text("still here")

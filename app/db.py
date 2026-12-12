@@ -51,3 +51,10 @@ def set_done(task_id: int, done: bool) -> bool:
     with closing(connect()) as conn, conn:
         cur = conn.execute("UPDATE tasks SET done = ? WHERE id = ?", (int(done), task_id))
     return cur.rowcount == 1
+
+
+def delete_task(task_id: int) -> bool:
+    """Delete a task for good. Returns False if no task has that id."""
+    with closing(connect()) as conn, conn:
+        cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    return cur.rowcount == 1
