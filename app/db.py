@@ -58,3 +58,17 @@ def delete_task(task_id: int) -> bool:
     with closing(connect()) as conn, conn:
         cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
     return cur.rowcount == 1
+
+
+def get_task(task_id: int) -> dict | None:
+    """One task by id, or None if no task has that id."""
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT id, text, notes, done FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return {**dict(row), "done": bool(row["done"])} if row else None
+
+
+def update_task(task_id: int, text: str, notes: str) -> bool:
+    """Change a task's text and notes (done/not done is left alone). Returns False if no task has that id."""
+    with closing(connect()) as conn, conn:
+        cur = conn.execute("UPDATE tasks SET text = ?, notes = ? WHERE id = ?", (text, notes, task_id))
+    return cur.rowcount == 1

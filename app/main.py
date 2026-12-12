@@ -27,7 +27,7 @@ templates = Jinja2Templates(directory=BASE / "templates")
 
 
 class TaskIn(BaseModel):
-    """A new task. Text is required; notes are optional. Whitespace is trimmed."""
+    """Task text and notes from the add or edit form. Text is required; notes are optional. Whitespace is trimmed."""
 
     text: str = Field(min_length=1, max_length=TEXT_MAX)
     notes: str = Field(default="", max_length=NOTES_MAX)
@@ -69,10 +69,10 @@ def index(request: Request):
     return render_index(request)
 
 
-@app.post("/tasks", response_class=HTMLResponse)
-def create_task(request: Request, text: str = Form(""), notes: str = Form("")):
+def validate_task(text: str, notes: str) -> tuple[TaskIn | None, str]:
+    """Check task text and notes (used by both add and edit). Returns (task, "") or (None, error message)."""
     try:
-        task = TaskIn(text=text, notes=notes)
+        return TaskIn(text=text, notes=notes), ""
     except ValidationError as exc:
         bad_fields = {err["loc"][0] for err in exc.errors()}
         messages = []
@@ -80,8 +80,19 @@ def create_task(request: Request, text: str = Form(""), notes: str = Form("")):
             messages.append(f"Task text is required and must be 1-{TEXT_MAX} characters.")
         if "notes" in bad_fields:
             messages.append(f"Notes can be up to {NOTES_MAX} characters.")
-        error = " ".join(messages)
-        return render_index(request, error=error, form={"text": text[:TEXT_MAX], "notes": notes[:NOTES_MAX]}, status_code=422)
+        return None, " ".join(messages)
+
+
+def form_to_reshow(text: str, notes: str) -> dict:
+    """What a rejected form shows again: the user's input, cut to the length limits."""
+    return {"text": text[:TEXT_MAX], "notes": notes[:NOTES_MAX]}
+
+
+@app.post("/tasks", response_class=HTMLResponse)
+def create_task(request: Request, text: str = Form(""), notes: str = Form("")):
+    task, error = validate_task(text, notes)
+    if task is None:
+        return render_index(request, error=error, form=form_to_reshow(text, notes), status_code=422)
     db.add_task(task.text, task.notes)
     # 303 = "go look at the main page now", so a browser refresh won't re-submit the form.
     return RedirectResponse(url="/", status_code=303)
@@ -113,5 +124,47 @@ def mark_not_done(request: Request, task_id: int = PathParam(ge=1, le=ID_MAX)):
 def delete_task_route(request: Request, task_id: int = PathParam(ge=1, le=ID_MAX)):
     # The "Are you sure?" popup runs in the browser; by the time this runs, the user said OK.
     if not db.delete_task(task_id):
+        return _not_found(request)
+    return RedirectResponse(url="/", status_code=303)
+
+
+def render_edit(request: Request, task_id: int, form: dict, error: str = "", status_code: int = 200):
+    """Show the edit page for one task, with the form filled in and any error message."""
+    return templates.TemplateResponse(
+        request=request,
+        name="edit.html",
+        context={
+            "task_id": task_id,
+            "form": form,
+            "error": error,
+            "text_max": TEXT_MAX,
+            "notes_max": NOTES_MAX,
+        },
+        status_code=status_code,
+    )
+
+
+@app.get("/tasks/{task_id}/edit", response_class=HTMLResponse)
+def edit_task_page(request: Request, task_id: int = PathParam(ge=1, le=ID_MAX)):
+    task = db.get_task(task_id)
+    if task is None:
+        return _not_found(request)
+    return render_edit(request, task_id, form={"text": task["text"], "notes": task["notes"]})
+
+
+@app.post("/tasks/{task_id}/edit", response_class=HTMLResponse)
+def edit_task(
+    request: Request,
+    task_id: int = PathParam(ge=1, le=ID_MAX),
+    text: str = Form(""),
+    notes: str = Form(""),
+):
+    if db.get_task(task_id) is None:
+        return _not_found(request)
+    task, error = validate_task(text, notes)
+    if task is None:
+        return render_edit(request, task_id, form=form_to_reshow(text, notes), error=error, status_code=422)
+    # The task could be deleted between the check above and this update: still a 404.
+    if not db.update_task(task_id, task.text, task.notes):
         return _not_found(request)
     return RedirectResponse(url="/", status_code=303)

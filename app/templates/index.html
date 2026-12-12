@@ -8,6 +8,12 @@
         <button type="submit">Delete</button>
       </form>
   {%- endmacro %}
+  {#- One Edit button for open and completed tasks. A GET form makes it a real button with no JavaScript. -#}
+  {% macro edit_form(task) -%}
+  <form method="get" action="/tasks/{{ task.id }}/edit">
+        <button type="submit">Edit</button>
+      </form>
+  {%- endmacro %}
   <h1>taskforge</h1>
   {% if page_error %}<p role="alert" class="error">{{ page_error }}</p>{% endif %}
 
@@ -34,6 +40,7 @@
       <form method="post" action="/tasks/{{ task.id }}/done">
         <button type="submit">Mark done</button>
       </form>
+      {{ edit_form(task) }}
       {{ delete_form(task) }}
     </li>
     {% endfor %}
@@ -54,6 +61,7 @@
       <form method="post" action="/tasks/{{ task.id }}/not-done">
         <button type="submit">Mark not done</button>
       </form>
+      {{ edit_form(task) }}
       {{ delete_form(task) }}
     </li>
     {% endfor %}
