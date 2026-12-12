@@ -1,0 +1,45 @@
+# Weekly dependency scan. New vulnerabilities get published for libraries we
+# already use, even when nobody changes the code, so this re-runs the same
+# pip-audit scan as ci.yml on a timer. A failed run means a known
+# vulnerability was found. GitHub emails failures of a scheduled run to
+# whoever last changed the cron line below.
+#
+# Notes:
+# - GitHub only runs scheduled workflows from the default branch (main),
+#   so the timer starts once this file is merged.
+# - In a public repo, GitHub switches scheduled workflows off after 60 days
+#   with no repo activity. Re-enable it on the Actions tab if that happens.
+name: weekly-audit
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'   # every Monday 06:17 UTC (off the hour to avoid GitHub's busy :00 slot)
+  workflow_dispatch:         # adds a "Run workflow" button on the Actions tab
+
+# Read-only: the scan needs nothing else.
+permissions:
+  contents: read
+
+# Never run two copies at once (e.g. timer + manual click).
+concurrency:
+  group: weekly-audit
+  cancel-in-progress: false
+
+jobs:
+  weekly-pip-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false   # the audit needs no git access; don't leave a token on disk
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'   # same Python as ci.yml
+      # Same pinned commit as ci.yml (release v1.1.0): a tag can be moved, a commit can't.
+      # Fails the job on any known vulnerability (the action's default).
+      # requirements-dev.txt already includes requirements.txt; both are listed
+      # on purpose so the list reads plainly and matches ci.yml.
+      - uses: pypa/gh-action-pip-audit@1220774d901786e6f652ae159f7b6bc8fea6d266 # v1.1.0
+        with:
+          inputs: requirements.txt requirements-dev.txt
