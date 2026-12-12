@@ -2,4 +2,4 @@ fastapi
 jinja2
 uvicorn
 # Needed by FastAPI to read HTML form submissions (the add-task form).
-python-multipart>=0.0.18
+python-multipart>=0.0.31
