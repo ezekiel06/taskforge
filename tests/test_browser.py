@@ -223,3 +223,78 @@ def test_delete_cancel_keeps_task(page: Page, live_server, where):
     expect(item).to_have_count(1)
     expect(item).to_contain_text("Not deleted")
     expect(item).to_contain_text("still here")
+
+
+def _open_edit_page(page: Page, where: str, text: str) -> None:
+    """From the main page, click Edit on the task in the open or completed list."""
+    list_id = "#tasks"
+    if where == "completed":
+        submit_and_wait(page, page.locator("#tasks li", has_text=text).get_by_role("button", name="Mark done"))
+        list_id = "#completed"
+    submit_and_wait(page, page.locator(f"{list_id} li", has_text=text).get_by_role("button", name="Edit"))
+    expect(page.get_by_role("heading", name="Edit task")).to_be_visible()
+
+
+@pytest.mark.parametrize("where", ["open", "completed"])
+def test_edit_save_updates_task(page: Page, live_server, where):
+    page.goto(f"{live_server}/")
+    add_task(page, "Buy milk", "2 litres")
+    add_task(page, "Other task", "other notes")
+
+    _open_edit_page(page, where, "Buy milk")
+    # The edit page opens with the task's current text and notes filled in.
+    expect(page.get_by_label("Task", exact=True)).to_have_value("Buy milk")
+    expect(page.get_by_label("Notes (optional)")).to_have_value("2 litres")
+
+    page.get_by_label("Task", exact=True).fill("Buy oat milk")
+    page.get_by_label("Notes (optional)").fill("1 carton")
+    submit_and_wait(page, page.get_by_role("button", name="Save"))
+
+    expect(page).to_have_url(f"{live_server}/")
+    page.reload()  # the change was saved, not just shown
+    list_id = "#completed" if where == "completed" else "#tasks"
+    item = page.locator(f"{list_id} li", has_text="Buy oat milk")
+    expect(item).to_have_count(1)
+    expect(item).to_contain_text("1 carton")
+    expect(page.get_by_text("Buy milk", exact=True)).to_have_count(0)
+    expect(page.get_by_text("2 litres")).to_have_count(0)
+    expect(page.locator("#tasks")).to_contain_text("Other task")
+    expect(page.get_by_role("alert")).to_have_count(0)
+
+
+@pytest.mark.parametrize("where", ["open", "completed"])
+def test_edit_cancel_changes_nothing(page: Page, live_server, where):
+    page.goto(f"{live_server}/")
+    add_task(page, "Walk dog", "after lunch")
+
+    _open_edit_page(page, where, "Walk dog")
+    page.get_by_label("Task", exact=True).fill("Typed but not saved")
+    page.get_by_label("Notes (optional)").fill("also not saved")
+
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    page.get_by_role("link", name="Cancel").click()
+    expect(page).to_have_url(f"{live_server}/")
+    assert posts == []  # Cancel sent nothing to save
+
+    page.reload()
+    list_id = "#completed" if where == "completed" else "#tasks"
+    item = page.locator(f"{list_id} li")
+    expect(item).to_have_count(1)
+    expect(item).to_contain_text("Walk dog")
+    expect(item).to_contain_text("after lunch")
+    expect(page.get_by_text("Typed but not saved")).to_have_count(0)
+
+
+def test_edit_save_blank_is_rejected(page: Page, live_server):
+    """Bad input: spaces only passes the browser's 'required' check but the server must refuse it."""
+    page.goto(f"{live_server}/")
+    add_task(page, "Keep this name")
+    _open_edit_page(page, "open", "Keep this name")
+    page.get_by_label("Task", exact=True).fill("   ")
+    submit_and_wait(page, page.get_by_role("button", name="Save"))
+    expect(page.get_by_role("alert")).to_contain_text("Task text is required")
+    expect(page.get_by_role("heading", name="Edit task")).to_be_visible()
+
+    page.goto(f"{live_server}/")
+    expect(page.locator("#tasks li")).to_contain_text("Keep this name")

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Edit task - taskforge</title></head>
+<body>
+  <h1>Edit task</h1>
+  <form method="post" action="/tasks/{{ task_id }}/edit">
+    {% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}
+    <p>
+      <label for="text">Task</label><br>
+      <input id="text" name="text" type="text" required maxlength="{{ text_max }}" value="{{ form.text }}">
+    </p>
+    <p>
+      <label for="notes">Notes (optional)</label><br>
+      <textarea id="notes" name="notes" maxlength="{{ notes_max }}">{{ form.notes }}</textarea>
+    </p>
+    <button type="submit">Save</button>
+    <a href="/">Cancel</a>
+  </form>
+</body>
+</html>
