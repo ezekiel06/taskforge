@@ -8,9 +8,11 @@ software), where AI coding agents do the building and a human approves every mer
 The written spec is [SPEC.md](SPEC.md). The rules every agent follows are in [CLAUDE.md](CLAUDE.md).
 
 > **How this code was made.** The code, tests, workflows and docs in this repo were written by
-> AI agents (Claude Code) under Zeke Horton's direction. Zeke wrote and approved the spec,
-> made the decisions recorded in it, reviewed each change and approved every merge. The point
-> of the project is to show that process working with guardrails, not to claim hand-written code.
+> AI agents (Claude Code) under Zeke Horton's direction. Zeke set the requirements and made
+> every decision recorded in SPEC.md (the text was drafted by AI from his answers), checked each
+> feature in a real browser, and approved every merge and deploy. Code review was done by AI
+> review agents. The point of the project is to show that process working with guardrails, not
+> to claim hand-written code.
 
 ---
 
