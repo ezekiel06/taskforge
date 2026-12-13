@@ -94,6 +94,11 @@ the code doesn't change.
 Zeke approves every merge and every deploy. The hooks above block the usual commands agents
 would use to push, merge or deploy, and the k3s deploy steps are run by hand.
 
+### What the pipeline has caught
+[docs/PIPELINE-EVIDENCE.md](docs/PIPELINE-EVIDENCE.md) lists real mistakes made while building
+taskforge, what caught each one where that's known, and what changed, linked to the commits
+and pull requests where the repo shows it.
+
 ---
 
 ## Security measures
