@@ -1,6 +1,6 @@
 # Spec: taskforge (Agentic SDLC Pilot)
 
-Status: v1.3, approved by Zeke 2026-12-12. Changes need a new version + backup.
+Status: v1.4, approved by Zeke 2026-12-12. Changes need a new version + backup.
 Purpose: a small app used to build and test a reusable, agent-driven software development lifecycle (SDLC). The app is the test subject; the pipeline is the real goal.
 
 ## 1. What the app does (v1)
@@ -12,7 +12,7 @@ Purpose: a small app used to build and test a reusable, agent-driven software de
 - See all tasks on one page
 - Tasks are saved, so they survive a restart
 
-Single user. No login in v1. Logins are planned as v2 (the second trip through the pipeline).
+Single user. No login in v1. Logins are planned as v2 (the second trip through the pipeline); see section 7.
 
 ## 2. Out of scope for v1
 - User accounts / logins (v2). v2 must also add CSRF protection (blocks other websites from submitting this app's forms from your browser)
@@ -56,7 +56,16 @@ Single user. No login in v1. Logins are planned as v2 (the second trip through t
 - App runs in k3s on Zeke's PC
 - Zeke has approved the merge
 
-## 7. Decisions log
+## 7. Planned for v2
+- Logins, with CSRF protection (already required in section 2)
+- A Postgres database (a separate database server), replacing SQLite
+- Test and live copies of the app, both deployed from one Helm chart (a reusable Kubernetes install package) with two values files (one settings file per copy)
+
+## 8. Separate follow-on project (not part of taskforge v2)
+- Install Prometheus (collects metrics) and Grafana (dashboards for those metrics) on Zeke's k3s with Helm
+- They monitor the cluster and taskforge
+
+## 9. Decisions log
 - Tasks have text + optional notes (Zeke, 2026-12-12)
 - Done tasks move to a separate "Completed" list (Zeke, 2026-12-12)
 - GitHub repo will be public (Zeke, 2026-12-12)
@@ -69,6 +78,8 @@ Single user. No login in v1. Logins are planned as v2 (the second trip through t
 - Bad task IDs may show a plain-text error (Zeke, 2026-12-12)
 - CSRF protection is required in v2, when logins arrive (Zeke, 2026-12-12)
 - Request size limit deferred to later; low risk for one user (Zeke, 2026-12-12)
+- v2 plan: logins with CSRF protection, a Postgres database, and test and live copies deployed from one Helm chart with two values files (Zeke, 2026-12-12)
+- Separate follow-on project: Prometheus and Grafana on Zeke's k3s, installed with Helm, monitoring the cluster and taskforge (Zeke, 2026-12-12)
 
-## 8. Open questions
+## 10. Open questions
 None.
