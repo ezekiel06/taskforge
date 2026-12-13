@@ -1,6 +1,6 @@
 # Spec: taskforge (Agentic SDLC Pilot)
 
-Status: v1.6, approved by Zeke 2026-12-13. Changes need a new version + backup.
+Status: v1.7, approved by Zeke 2026-12-13. Changes need a new version + backup.
 Purpose: a small app used to build and test a reusable, agent-driven software development lifecycle (SDLC). The app is the test subject; the pipeline is the real goal.
 
 ## 1. What the app does (v1)
@@ -150,6 +150,7 @@ None. All 14 were answered by Zeke on 2026-12-12; see the decisions log (section
 - v2 phase 1 hardening, network: in k3s a NetworkPolicy lets only the app's pods (`app=taskforge`) and the one-off Jobs' pods (`app=taskforge-job`) in the same namespace reach Postgres on port 5432; every other pod is blocked, including the monitoring namespace. `kubectl exec` into the Postgres pod (used for backups) is not affected (Zeke, 2026-12-13)
 - v2 phase 1 hardening, built-in databases: neither database user may connect to `postgres` or `template1`, the same way for both (`REVOKE ALL ... FROM PUBLIC`, done by the user-setup command). Databases created before this get it once by hand, run by Zeke as the superuser like the user setup, with the documented command (Zeke, 2026-12-13)
 - v2 phase 1 hardening, system calls: every k3s pod (the app, Postgres and all Jobs) runs with `seccompProfile: RuntimeDefault`, the container runtime's standard system-call filter (Zeke, 2026-12-13)
+- v2 phase 1 Job connection retry: the one-off tools (user setup, Alembic migrations, the task copy) retry their first database connection for up to `DB_CONNECT_WAIT_SECONDS` (0-600, default 0 = off); every k3s Job sets 60, because the live k3s run showed a brand-new pod is blocked by the NetworkPolicy for its first few seconds. Only "can't reach / starting up" errors are retried; a wrong password, missing user or missing database fails at once. The app never waits and still exits at startup if it can't connect (req 3). Built in PR #20 (Zeke, 2026-12-13)
 
 ## 10. Open questions
 None.

@@ -262,7 +262,7 @@ move is checked (phase 1 was verified on 2026-12-13); then Zeke deletes it by ha
 
 ## v2 plan
 
-v2 is the second trip through the same pipeline. The plan in this section is approved in
+v2 is the second trip through the same pipeline. Everything in this section is approved in
 [SPEC.md](SPEC.md) (section 7). Phase 1 was built in two parts, and both are done:
 **1A (built)**: Postgres for local development (Compose), CI and tests, as described above.
 **1B (deployed to k3s on 2026-12-13)**: Postgres on k3s, the one-time copy of the k3s tasks, and

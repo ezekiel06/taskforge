@@ -24,7 +24,7 @@ Read SPEC.md first. It is the source of truth. If a request conflicts with SPEC.
 - Say what was verified (tests run, scans run) and what was not.
 
 ## Stack
-Python, FastAPI, Jinja2 templates + small JavaScript (delete popup, drag-and-drop), Postgres 19 (via SQLAlchemy, tables by Alembic), Docker Compose locally, then k3s. k3s still runs the v1 SQLite setup until Zeke has done Part A of `k8s/README.md` (the one-time move to Postgres); a k3s deploy from current code only ever happens through those steps.
+Python, FastAPI, Jinja2 templates + small JavaScript (delete popup, drag-and-drop), Postgres 19 (via SQLAlchemy, tables by Alembic), Docker Compose locally, then k3s. k3s runs Postgres: Zeke did Part A of `k8s/README.md` (the one-time move from SQLite) and Part C (hardening) on 2026-12-13. Later k3s updates follow "After a code change" in `k8s/README.md` (migrations Job before restarting the app).
 
 ## Database (Postgres, SPEC 7.1)
 - Settings come only from env vars: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_APP_USER`/`DB_APP_PASSWORD` (app), `DB_MIGRATION_USER`/`DB_MIGRATION_PASSWORD` (Alembic). Read in `app/settings.py`; no defaults.
