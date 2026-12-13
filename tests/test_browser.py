@@ -1,8 +1,8 @@
 """Real-browser tests (SPEC.md section 6: "All features in section 1 work in a browser").
 
 Each test starts the real app (uvicorn, in its own process) on a free local port,
-pointed at a brand-new database file in pytest's temp folder, then drives it with
-headless Chromium through the pytest-playwright plugin. The real taskforge.db is never touched.
+pointed at the run's throwaway Postgres (tests/conftest.py) as the app user, then drives it
+with headless Chromium through the pytest-playwright plugin.
 
 Needs Chromium installed once: python -m playwright install chromium
 """
@@ -17,8 +17,9 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.conftest import clean_env
+
 ROOT = Path(__file__).resolve().parent.parent
-REAL_DB = ROOT / "taskforge.db"  # the app's default database file (app/db.py)
 STARTUP_TIMEOUT_S = 20
 
 
@@ -29,12 +30,11 @@ def _free_port() -> int:
 
 
 @pytest.fixture
-def live_server(tmp_path):
-    """Run the app in a separate process against a throwaway database; yield its base URL."""
-    db_file = tmp_path / "browser.db"
-    real_db_before = _file_fingerprint(REAL_DB)
+def live_server(tmp_path, postgres):
+    """Run the app in a separate process against the throwaway database; yield its base URL."""
     port = _free_port()
-    env = {**os.environ, "DATABASE_PATH": str(db_file)}
+    # Only the app user's login: not the superuser or migration passwords this process may hold.
+    env = clean_env() | postgres.env(app=True)
     log_file = tmp_path / "server.log"
     with open(log_file, "wb") as log:
         proc = subprocess.Popen(
@@ -59,8 +59,6 @@ def live_server(tmp_path):
             if time.monotonic() > deadline:
                 pytest.fail(f"server did not start in {STARTUP_TIMEOUT_S}s:\n{log_file.read_text(errors='replace')}")
             time.sleep(0.1)
-        # Startup created the throwaway database.
-        assert db_file.exists()
         yield url
     finally:
         proc.terminate()
@@ -69,13 +67,6 @@ def live_server(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-    # The real database was not created or changed.
-    assert _file_fingerprint(REAL_DB) == real_db_before
-
-
-def _file_fingerprint(path: Path):
-    """(size, modified time) of a file, or None if it doesn't exist."""
-    return (path.stat().st_size, path.stat().st_mtime_ns) if path.exists() else None
 
 
 def submit_and_wait(page: Page, button) -> None:

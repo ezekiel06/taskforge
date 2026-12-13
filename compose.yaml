@@ -1,0 +1,97 @@
+# Local development: the app and Postgres together (SPEC.md 7.1, requirement 4).
+# Passwords and user names come from .env (copy .env.example; never commit .env).
+#
+# First time, in order:
+#   docker compose up -d db                      start Postgres
+#   docker compose run --rm create-users         create the two database users (once)
+#   docker compose run --rm migrate              create/update the tables
+#   docker compose up -d --build app             start the app: http://127.0.0.1:8000
+# After a code change that adds a migration: run `migrate` again before restarting the app.
+#
+# Postgres publishes no port to the PC: only the other containers here can reach it.
+name: taskforge
+
+x-db-location: &db-location
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_NAME: taskforge
+
+services:
+  db:
+    # Postgres 19, pinned to an exact image digest (same as tests/conftest.py and CI).
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    environment:
+      POSTGRES_DB: taskforge
+      # The superuser password is handed over as a file, not an environment variable.
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      # Postgres 18+ images keep their data under /var/lib/postgresql/<version>/.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # -h 127.0.0.1: only the real server answers on the network; the image's temporary
+      # first-time setup server doesn't, so "healthy" means really ready.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "taskforge"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  app:
+    build: .
+    image: taskforge:dev
+    # 127.0.0.1: reachable from this PC only (v1 has no login).
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      <<: *db-location
+      # The app gets the app user's login only.
+      DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # One-off: `docker compose run --rm migrate`. Runs Alembic as the migration user.
+  migrate:
+    image: taskforge:dev
+    build: .
+    profiles: ["tools"]
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *db-location
+      DB_MIGRATION_USER: ${DB_MIGRATION_USER:?set DB_MIGRATION_USER in .env}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:?set DB_MIGRATION_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # One-off, once per new database: `docker compose run --rm create-users`.
+  # The only thing besides the Postgres server that uses the superuser login.
+  create-users:
+    image: taskforge:dev
+    build: .
+    profiles: ["tools"]
+    command: ["python", "-m", "app.create_db_users"]
+    environment:
+      <<: *db-location
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      DB_MIGRATION_USER: ${DB_MIGRATION_USER:?set DB_MIGRATION_USER in .env}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:?set DB_MIGRATION_PASSWORD in .env}
+      DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+
+secrets:
+  postgres_password:
+    # Read from the POSTGRES_PASSWORD variable (from .env), mounted into the db container as a file.
+    environment: POSTGRES_PASSWORD
+
+volumes:
+  # Tasks live here; they survive restarts and rebuilt images. `docker compose down -v` deletes them.
+  pgdata:

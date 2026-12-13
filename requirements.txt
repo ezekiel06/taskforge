@@ -3,3 +3,11 @@ jinja2
 uvicorn
 # Needed by FastAPI to read HTML form submissions (the add-task form).
 python-multipart>=0.0.31
+# Postgres (SPEC.md 7.1). SQLAlchemy: runs the app's plain-SQL queries and manages connections.
+sqlalchemy>=2.1
+# Alembic: database migrations (creates and changes the tables). Also in the image, so the
+# migration step can run from it.
+alembic
+# psycopg: the driver that talks to Postgres. [binary] bundles the Postgres client library,
+# so the image needs no extra system packages.
+psycopg[binary]

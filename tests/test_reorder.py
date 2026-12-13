@@ -2,10 +2,8 @@
 happens in the browser and is tested in tests/test_browser.py; these tests cover the server route,
 the database, and the HTML the page sends.
 
-Every test runs against its own temporary database (see tests/conftest.py).
+Every test starts with an empty tasks table in the throwaway Postgres (see tests/conftest.py).
 """
-import sqlite3
-from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -185,7 +183,7 @@ def test_ids_when_no_tasks_exist(client):
     ids=repr,
 )
 def test_bad_id_is_refused(client, three_open_tasks, bad_id):
-    """Ids must be whole numbers from 1 to the largest id SQLite can store. Text like "1",
+    """Ids must be whole numbers from 1 to the largest id Postgres's BIGINT can store. Text like "1",
     true/false, decimals, and empty values are refused, not converted."""
     a, b, c = three_open_tasks
     before = db.list_tasks()
@@ -264,24 +262,3 @@ def test_db_reorder_returns_false_and_changes_nothing():
     assert db.list_tasks() == before
     assert db.reorder_open_tasks([2, 1]) is True
     assert [t["text"] for t in db.list_tasks()] == ["b", "a"]
-
-
-def test_old_database_gets_position_column(tmp_path):
-    """A database made before "reorder" existed gets the new column on startup, and its tasks
-    keep the order they were added in."""
-    path = tmp_path / "test.db"
-    path.unlink()
-    with closing(sqlite3.connect(path)) as conn, conn:
-        conn.execute(
-            "CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,"
-            " notes TEXT NOT NULL DEFAULT '', done INTEGER NOT NULL DEFAULT 0)"
-        )
-        conn.executemany("INSERT INTO tasks (text, done) VALUES (?, ?)", [("old1", 0), ("old2", 1), ("old3", 0)])
-    db.init_db()
-    db.init_db()  # running startup twice is harmless
-    assert [t["text"] for t in db.list_tasks()] == ["old1", "old2", "old3"]
-    db.add_task("new", "")
-    assert open_order() == ["old1", "old3", "new"]
-    assert db.reorder_open_tasks([4, 3, 1]) is True
-    assert open_order() == ["new", "old3", "old1"]
-    assert done_order() == ["old2"]

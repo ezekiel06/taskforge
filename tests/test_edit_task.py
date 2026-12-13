@@ -4,7 +4,7 @@ Any task (open or completed) has an Edit button that opens a separate edit page 
 notes filled in. Save updates the task; Cancel goes back with no change. Validation and length
 limits are the same as adding a task. No JavaScript. Browser tests are in tests/test_browser.py.
 
-Every test runs against its own temporary database (see tests/conftest.py).
+Every test starts with an empty tasks table in the throwaway Postgres (see tests/conftest.py).
 """
 import re
 from html.parser import HTMLParser

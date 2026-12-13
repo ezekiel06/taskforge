@@ -1,9 +1,8 @@
 """Tests for the "add a task" feature (SPEC.md section 1: add a task, see all tasks, tasks are saved).
 
-Every test runs against its own temporary database (see tests/conftest.py).
+Every test starts with an empty tasks table in the throwaway Postgres (see tests/conftest.py).
 """
 import html
-import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +13,7 @@ from app.main import NOTES_MAX, TEXT_MAX, app
 
 @pytest.fixture
 def client():
-    # `with` runs the app's startup (init_db) against the per-test database.
+    # `with` runs the app's startup (the database check) against the throwaway Postgres.
     with TestClient(app) as c:
         yield c
 
@@ -121,14 +120,11 @@ def test_persistence_via_db_and_fresh_client():
     assert len(db.list_tasks()) == 1  # startup did not wipe or duplicate
 
 
-def test_written_to_the_configured_db_file(tmp_path):
+def test_written_to_the_configured_database(postgres):
     with TestClient(app) as c:
         post_task(c, "on disk")
-    conn = sqlite3.connect(tmp_path / "test.db")
-    try:
+    with postgres.connect("migration") as conn:
         rows = conn.execute("SELECT text FROM tasks").fetchall()
-    finally:
-        conn.close()
     assert rows == [("on disk",)]
 
 
@@ -323,19 +319,14 @@ SQLI = [
 
 
 @pytest.mark.parametrize("payload", SQLI)
-def test_sql_injection_stored_literally(client, payload):
+def test_sql_injection_stored_literally(client, payload, postgres):
     assert post_task(client, "safe first").status_code == 303
     assert post_task(client, payload, payload).status_code == 303
     tasks = db.list_tasks()
     assert [t["text"] for t in tasks] == ["safe first", payload]
     assert tasks[1]["notes"] == payload
-    conn = sqlite3.connect(db.db_path())
-    try:
-        exists = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'"
-        ).fetchone()
-    finally:
-        conn.close()
+    with postgres.connect("migration") as conn:
+        exists = conn.execute("SELECT to_regclass('tasks')").fetchone()[0]
     assert exists is not None
     assert client.get("/").status_code == 200
 
@@ -354,12 +345,10 @@ def test_unicode_text_round_trips(client, text):
 
 
 def test_null_byte_in_text_does_not_crash(client):
+    # Postgres can't store the NUL character, so it is refused up front (more in test_nul_text.py).
     r = post_task(client, "a\x00b")
-    assert r.status_code in (303, 422)
-    if r.status_code == 303:
-        assert db.list_tasks()[0]["text"] == "a\x00b"
-    else:
-        assert db.list_tasks() == []
+    assert r.status_code == 422
+    assert db.list_tasks() == []
 
 
 # ---------- rejected input saves nothing ----------
