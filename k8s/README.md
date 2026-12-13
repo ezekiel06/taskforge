@@ -229,8 +229,20 @@ says `AlreadyExists`. Wait 10 minutes, then repeat the step.
     sudo k3s kubectl apply -f .
 
 Press Enter. Expect `deployment.apps/taskforge configured`, `persistentvolumeclaim/taskforge-data configured`
-(that adds its "do not delete" label), and `unchanged` for the other four. (`-f .` applies this
-folder only, not `jobs/`.)
+(that adds its "do not delete" label and removes its general `app` label), and `unchanged` for the
+other four. (`-f .` applies this folder only, not `jobs/`.)
+
+Check neither disk has an `app` label, so a delete by label can never catch it:
+
+    sudo k3s kubectl get pvc --show-labels
+
+Press Enter. In the `LABELS` column, `taskforge-data` must show only `taskforge/do-not-delete=true`
+and `taskforge-pgdata` must show `<none>`. If `taskforge-data` still shows `app=taskforge`, remove it
+(the `-` at the end means "remove"):
+
+    sudo k3s kubectl label pvc taskforge-data app-
+
+Press Enter. Expect `persistentvolumeclaim/taskforge-data unlabeled`.
 
     sudo k3s kubectl rollout status deployment/taskforge
 
@@ -278,14 +290,22 @@ this page. Backups go to `C:\Users\zekeh\taskforge-backups`, outside the repo; t
 
 Press Enter.
 
-    sudo k3s kubectl exec deploy/taskforge-db -- pg_dump -U taskforge_migrator -d taskforge -Fc > /mnt/c/Users/zekeh/taskforge-backups/taskforge-$(date +%Y-%m-%d).dump
+Pick the new backup's file name (today's date and time, so no backup is ever overwritten):
+
+    f=/mnt/c/Users/zekeh/taskforge-backups/taskforge-$(date +%Y-%m-%d-%H%M%S).dump
+
+Press Enter. It finishes with no message.
+
+    sudo k3s kubectl exec deploy/taskforge-db -- pg_dump -U taskforge_migrator -d taskforge -Fc > "$f.partial" && mv "$f.partial" "$f"
 
 Press Enter. It finishes with no message. (`pg_dump` is Postgres's export tool; it runs inside the
-Postgres pod as the migration user, which needs no password there.)
+Postgres pod as the migration user, which needs no password there.) The backup is first written
+under a temporary name ending in `.partial` and only gets its real name once it is complete, so a
+failed backup can never look like a good one. If it prints an error, send it to Claude.
 
     ls -l /mnt/c/Users/zekeh/taskforge-backups
 
-Press Enter. You should see `taskforge-<today's date>.dump` with a size above 0. Note the date in its name.
+Press Enter. You should see `taskforge-<today's date and time>.dump` with a size above 0.
 
 Now take the backup's fingerprint (task count and a checksum of every task) to compare in step 15:
 
@@ -307,9 +327,15 @@ Press Enter. It prints a long ID.
 
 Press Enter. Repeat it (Up arrow, Enter) until it says `accepting connections`.
 
-In the next command, replace `2026-12-14` with the date from step 14's file name:
+List the backups, oldest first, so you can see which one is newest:
 
-    docker cp C:\Users\zekeh\taskforge-backups\taskforge-2026-12-14.dump taskforge-restore-test:/tmp/backup.dump
+    Get-ChildItem C:\Users\zekeh\taskforge-backups\*.dump -File | Sort-Object LastWriteTime
+
+Press Enter. The **last file in the list** is the newest backup; it should be the one step 14 just made
+(today's date in its name). The next command copies that newest file in for you; you don't type
+its name:
+
+    docker cp (Get-ChildItem C:\Users\zekeh\taskforge-backups\*.dump -File | Sort-Object LastWriteTime | Select-Object -Last 1).FullName taskforge-restore-test:/tmp/backup.dump
 
 Press Enter. Expect `Successfully copied ...`.
 
@@ -369,9 +395,22 @@ This throws away the tasks in Postgres now and puts back the ones in the backup.
 
     sudo k3s kubectl scale deployment/taskforge --replicas=0
 
-Press Enter. In the next command, replace `2026-12-14` with the backup's date:
+Press Enter. Expect `deployment.apps/taskforge scaled`.
 
-    sudo k3s kubectl exec -i deploy/taskforge-db -- pg_restore -U taskforge_migrator -d taskforge --clean --if-exists --single-transaction --exit-on-error < /mnt/c/Users/zekeh/taskforge-backups/taskforge-2026-12-14.dump
+    sudo k3s kubectl get pods -l app=taskforge
+
+Press Enter. Repeat it (Up arrow, Enter) until it says `No resources found in default namespace.`
+Then list the backups, newest first:
+
+    ls -ltd -- /mnt/c/Users/zekeh/taskforge-backups/*.dump
+
+Press Enter. The **first** line is the newest backup, and the next command restores that one;
+you don't type its name. Check two things before going on: it is the backup you tested in
+step 15 (same date and time in its name), and its size is above 0. If either is not true, or you
+want an older backup, stop here and ask Claude (then start the app again with the last command
+of this section).
+
+    sudo k3s kubectl exec -i deploy/taskforge-db -- pg_restore -U taskforge_migrator -d taskforge --clean --if-exists --single-transaction --exit-on-error < "$(ls -td -- /mnt/c/Users/zekeh/taskforge-backups/*.dump | head -n 1)"
 
 Press Enter. It finishes with **no message**; any message means nothing was changed (send it to Claude).
 

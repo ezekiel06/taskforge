@@ -179,7 +179,8 @@ def test_service_points_at_the_app(service, deployment):
 def test_old_sqlite_disk_is_kept_and_marked_do_not_delete(pvc):
     assert pvc["kind"] == "PersistentVolumeClaim"
     assert pvc["metadata"]["name"] == "taskforge-data"
-    assert pvc["metadata"]["labels"]["taskforge/do-not-delete"] == "true"
+    # Only the do-not-delete label: no "app" label, so a delete by label can't catch this disk.
+    assert pvc["metadata"]["labels"] == {"taskforge/do-not-delete": "true"}
     assert pvc["metadata"]["annotations"]["taskforge/note"] == "old SQLite disk, do not delete"
     # Same size and storage as v1, so applying it never asks k3s to change the existing disk.
     assert pvc["spec"] == {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}
@@ -226,6 +227,8 @@ def test_postgres_disk_is_separate_and_uses_default_storage(db_pvc, pvc):
     assert db_pvc["kind"] == "PersistentVolumeClaim"
     assert db_pvc["metadata"]["name"] == "taskforge-pgdata"
     assert db_pvc["metadata"]["name"] != pvc["metadata"]["name"]
+    # No labels at all, so a delete by label (e.g. -l app=taskforge-db) can't catch this disk.
+    assert "labels" not in db_pvc["metadata"]
     assert "storageClassName" not in db_pvc["spec"]
     assert db_pvc["spec"]["accessModes"] == ["ReadWriteOnce"]
 
@@ -404,12 +407,55 @@ def test_readme_says_what_deleting_a_claim_does(readme):
     assert "deletes the data together with its claim" in readme
 
 
+def test_no_disk_carries_a_label_a_workload_uses():
+    # Every label used by a Deployment or Job; no PersistentVolumeClaim may share one.
+    workload_labels = set()
+    for path in all_manifests():
+        obj = load(path)
+        if obj["kind"] in ("Deployment", "Job"):
+            workload_labels |= set(obj["metadata"].get("labels", {}).items())
+            workload_labels |= set(obj["spec"]["template"]["metadata"]["labels"].items())
+    for path in all_manifests():
+        obj = load(path)
+        if obj["kind"] == "PersistentVolumeClaim":
+            labels = set(obj["metadata"].get("labels", {}).items())
+            assert not labels & workload_labels, path.name
+            assert "app" not in obj["metadata"].get("labels", {}), path.name
+
+
+def test_readme_never_hard_codes_a_backup_file_name(readme):
+    # The restore test and the restore pick the newest backup themselves.
+    assert not re.search(r"taskforge-\d{4}-\d{2}-\d{2}\.dump", readme)
+    commands = [line for line in readme.splitlines() if line.startswith("    ")]
+    for command in commands:
+        assert not re.search(r"\d{4}-\d{2}-\d{2}", command), command
+    # -File / -d: a folder whose name ends in .dump is never picked.
+    assert "*.dump -File | Sort-Object LastWriteTime | Select-Object -Last 1).FullName taskforge-restore-test:/tmp/backup.dump" in readme
+    assert '< "$(ls -td -- /mnt/c/Users/zekeh/taskforge-backups/*.dump | head -n 1)"' in readme
+
+
+def test_readme_backup_only_gets_its_name_once_complete(readme):
+    # A failed or cut-off pg_dump must never become the "newest .dump" that a restore picks.
+    dumps = [line.strip() for line in readme.splitlines() if "pg_dump" in line and ">" in line]
+    assert dumps == [
+        'sudo k3s kubectl exec deploy/taskforge-db -- pg_dump -U taskforge_migrator -d taskforge -Fc '
+        '> "$f.partial" && mv "$f.partial" "$f"'
+    ]
+
+
+def test_readme_checks_disk_labels_after_apply(readme):
+    assert "sudo k3s kubectl get pvc --show-labels" in readme
+    assert "sudo k3s kubectl label pvc taskforge-data app-" in readme
+
+
 def test_readme_backups_go_outside_the_repo(readme):
-    dumps = [line for line in readme.splitlines() if "pg_dump" in line and ">" in line]
-    assert dumps
-    for line in dumps:
-        target = line.split(">")[-1].strip()
+    # The backup's file name is set in "f=..." and pg_dump writes only to "$f.partial".
+    names = [line.strip() for line in readme.splitlines() if line.strip().startswith("f=")]
+    assert names
+    for line in names:
+        target = line[2:]
         assert target.startswith("/mnt/c/Users/zekeh/taskforge-backups/"), target
+        assert target.endswith(".dump"), target
         assert "Agentic Project" not in target
 
 

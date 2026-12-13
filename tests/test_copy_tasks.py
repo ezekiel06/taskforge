@@ -585,15 +585,190 @@ def test_bad_command_line_is_refused(server, args):
     assert pg_tasks(server) == []
 
 
-# ---------- over-long text ----------
+# ---------- the app's limits: text 1-200 characters, notes up to 2000 ----------
+# Zeke's decision: a task outside these limits stops the copy. Nothing is saved, the task is
+# never cut short, and the message names the task id, which limit and the length, never the text.
 
-def test_text_longer_than_v1_allowed_is_copied_exactly_not_cut(server, tmp_path):
-    """v1 never stored text over 200 / notes over 2000. If a file somehow holds longer text,
-    the copy keeps it exactly (it must never silently cut a task)."""
-    rows = [(1, MARK + "y" * 300, "z" * 5000, 0, 0)]
+EMOJI = "\U0001F600"  # 1 character, 4 bytes in UTF-8
+
+
+def text_message(task_id: int, length: int) -> str:
+    return f"Task {task_id}: text is {length} characters; the limit is 1 to 200."
+
+
+def notes_message(task_id: int, length: int) -> str:
+    return f"Task {task_id}: notes are {length} characters; the limit is up to 2000."
+
+
+def assert_refused_for_limit(server, path: Path, message: str, *hidden: str) -> None:
+    """copy and verify each print exactly one FAILED line holding this message and nothing
+    else (so no task text, which run() also checks via MARK); exit 1; nothing saved; the
+    SQLite file unchanged. `hidden` are task texts/notes that must not appear in the output."""
+    before = file_hash(path)
+    for step in ("copy", "verify"):
+        r = run(server, step, path)
+        assert r.returncode == 1, (step, r.stdout, r.stderr)
+        assert r.stdout == ""
+        assert r.stderr.strip() == f"copy_tasks {step}: FAILED: {message}", r.stderr
+        for value in hidden:
+            if value.strip():
+                assert value not in r.stdout + r.stderr
+        assert pg_tasks(server) == []
+    assert file_hash(path) == before
+
+
+def test_limits_match_the_app():
+    from app.main import NOTES_MAX, TEXT_MAX
+    assert (TEXT_MAX, NOTES_MAX) == (200, 2000)
+
+
+# --- boundaries that are accepted ---
+
+@pytest.mark.parametrize("text_, notes", [
+    ("a", ""),                               # text exactly 1, notes empty
+    ("é", "n"),                              # 1 character, 2 bytes
+    (EMOJI, ""),                             # 1 character, 4 bytes
+    (MARK + "t" * (200 - len(MARK)), ""),    # text exactly 200
+    (MARK + " t", "n" * 2000),               # notes exactly 2000
+    (MARK + "t" * (200 - len(MARK)), "n" * 2000),
+    (EMOJI * 200, EMOJI * 2000),             # 800 / 8000 bytes, but 200 / 2000 characters
+    (MARK + EMOJI * (200 - len(MARK)), "中" * 2000),
+], ids=["text=1", "text=1 two-byte", "text=1 emoji", "text=200", "notes=2000", "both at max",
+        "200 and 2000 emoji", "mixed at max"])
+def test_text_and_notes_at_the_limits_are_copied_exactly(server, tmp_path, text_, notes):
+    rows = [(1, f"{MARK} other", "", 0, 0), (2, text_, notes, 1, 1)]
     path = make_sqlite(tmp_path / "t.db", rows)
     full_procedure(server, path)
     assert pg_tasks(server) == as_postgres(rows)
+
+
+@pytest.mark.parametrize("text_", [" ", "\t", "\n", " " * 200, " \t\r\n" * 50, " 　"],
+                         ids=["one space", "tab", "newline", "200 spaces", "mixed 200", "unicode spaces"])
+def test_whitespace_only_text_is_copied_as_is(server, tmp_path, text_):
+    """Current behaviour: the copy counts characters and does not trim, so whitespace-only text
+    of length 1-200 is copied exactly as v1 stored it."""
+    assert 1 <= len(text_) <= 200
+    rows = [(1, text_, "  ", 0, 0)]
+    path = make_sqlite(tmp_path / "t.db", rows)
+    full_procedure(server, path)
+    assert pg_tasks(server) == as_postgres(rows)
+
+
+# --- over the limits: refused, nothing saved ---
+
+@pytest.mark.parametrize("text_, length", [
+    ("", 0),
+    (MARK + "x" * (201 - len(MARK)), 201),
+    (MARK + EMOJI * (201 - len(MARK)), 201),
+    (EMOJI * 201, 201),
+    (" " * 201, 201),
+    (MARK + "y" * 300, 300 + len(MARK)),
+    (MARK + "z" * 100_000, 100_000 + len(MARK)),
+], ids=["empty", "201", "201 with emoji", "201 emoji", "201 spaces", "300+", "100k"])
+def test_text_outside_1_to_200_is_refused(server, tmp_path, text_, length):
+    rows = [(1, f"{MARK} good", "", 0, 0), (2, text_, "", 0, 1)]
+    path = make_sqlite(tmp_path / "t.db", rows)
+    assert_refused_for_limit(server, path, text_message(2, length), text_)
+
+
+@pytest.mark.parametrize("notes, length", [
+    (MARK + "n" * (2001 - len(MARK)), 2001),
+    (EMOJI * 2001, 2001),
+    (MARK + "z" * 5000, 5000 + len(MARK)),
+], ids=["2001", "2001 emoji", "5000+"])
+def test_notes_over_2000_are_refused(server, tmp_path, notes, length):
+    rows = [(1, f"{MARK} good", "", 0, 0), (2, f"{MARK} fine text", notes, 0, 1)]
+    path = make_sqlite(tmp_path / "t.db", rows)
+    assert_refused_for_limit(server, path, notes_message(2, length), notes, f"{MARK} fine text")
+
+
+def test_text_checked_before_notes_in_the_same_task(server, tmp_path):
+    rows = [(3, MARK + "x" * 300, MARK + "n" * 3000, 0, 0)]
+    path = make_sqlite(tmp_path / "t.db", rows)
+    assert_refused_for_limit(server, path, text_message(3, 300 + len(MARK)), rows[0][1], rows[0][2])
+
+
+@pytest.mark.parametrize("text_, notes", [
+    (f"{MARK} <script>alert(1)</script>" + "x" * 200, ""),
+    (f"{MARK} '); DROP TABLE tasks; --" + "x" * 200, ""),
+    (f"{MARK} ok", "<img src=x onerror=alert(1)>" + "1' OR '1'='1" * 200),
+], ids=["html text", "sql text", "html+sql notes"])
+def test_over_long_injection_text_is_refused_and_not_echoed(server, tmp_path, text_, notes):
+    rows = [(1, text_, notes, 0, 0)]
+    path = make_sqlite(tmp_path / "t.db", rows)
+    message = text_message(1, len(text_)) if len(text_) > 200 else notes_message(1, len(notes))
+    assert_refused_for_limit(server, path, message, text_, notes)
+    for piece in ("<script>", "<img", "DROP TABLE", "OR '1'='1"):
+        assert piece not in message
+    with server.connect("superuser") as conn:
+        tables = [r[0] for r in conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"
+        ).fetchall()]
+    assert tables == ["alembic_version", "tasks"]
+
+
+GOOD = [(i, f"{MARK} {i}", f"notes {i}", i % 2, 100 - i) for i in range(1, 31)]
+
+
+@pytest.mark.parametrize("where", ["first", "middle", "last"])
+@pytest.mark.parametrize("field", ["text", "notes", "empty text"])
+def test_one_bad_row_anywhere_saves_nothing(server, tmp_path, where, field):
+    bad_id = {"first": 1, "middle": 15, "last": 30}[where]
+    rows = []
+    for row in GOOD:
+        if row[0] == bad_id:
+            i, t, n, d, p = row
+            if field == "text":
+                row, message = (i, MARK + "x" * 201, n, d, p), text_message(i, 201 + len(MARK))
+            elif field == "notes":
+                row, message = (i, t, MARK + "n" * 2001, d, p), notes_message(i, 2001 + len(MARK))
+            else:
+                row, message = (i, "", n, d, p), text_message(i, 0)
+        rows.append(row)
+    path = make_sqlite(tmp_path / "t.db", rows)
+    assert_refused_for_limit(server, path, message)
+
+
+def test_over_limit_task_with_lowest_id_is_reported(server, tmp_path):
+    """Rows are read ORDER BY id. Stored out of id order (no INTEGER PRIMARY KEY, so the
+    file's physical order is insertion order), the lowest bad id must still be the one named."""
+    rows = [
+        (50, MARK + "a" * 300, "", 0, 0),          # bad text, inserted first
+        (9, f"{MARK} b", MARK + "n" * 2500, 0, 1),  # bad notes, lowest bad id
+        (2, f"{MARK} c", "", 0, 2),                 # good, lowest id overall
+        (20, "", "", 0, 3),                         # empty text
+    ]
+    path = make_sqlite(tmp_path / "t.db", rows,
+                       schema="CREATE TABLE tasks (id INTEGER, text TEXT, notes TEXT, done INTEGER, position INTEGER)")
+    conn = sqlite3.connect(path)
+    assert [r[0] for r in conn.execute("SELECT id FROM tasks")] == [50, 9, 2, 20]  # physical order
+    conn.close()
+    assert_refused_for_limit(server, path, notes_message(9, 2500 + len(MARK)))
+
+
+def test_over_limit_refusal_leaves_a_non_empty_table_alone(server, tmp_path):
+    """The limit check runs before Postgres is touched, so existing tasks are unchanged and
+    the message is about the limit, not the non-empty table."""
+    with server.connect("app") as conn:
+        conn.execute("INSERT INTO tasks (text, notes, position) VALUES ('already here', 'keep', 7)")
+    before = pg_tasks(server)
+    path = make_sqlite(tmp_path / "t.db", [(1, MARK + "x" * 250, "", 0, 0)])
+    r = run(server, "copy", path)
+    assert r.returncode == 1
+    assert r.stderr.strip() == f"copy_tasks copy: FAILED: {text_message(1, 250 + len(MARK))}"
+    assert pg_tasks(server) == before
+
+
+def test_over_limit_check_happens_before_connecting(server, tmp_path):
+    """With no database settings at all, an over-limit file is still refused for the limit:
+    the rows are checked before Postgres is touched."""
+    path = make_sqlite(tmp_path / "t.db", [(4, "", "", 0, 0)])
+    env = {k: v for k, v in server.env(app=True).items() if not k.startswith("DB_")}
+    for step in ("copy", "verify"):
+        r = run(server, step, path, env=env)
+        assert r.returncode == 1
+        assert r.stderr.strip() == f"copy_tasks {step}: FAILED: {text_message(4, 0)}"
+    assert pg_tasks(server) == []
 
 
 # ---------- logins ----------

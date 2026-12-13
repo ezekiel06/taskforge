@@ -3,12 +3,12 @@
 # Nothing mounts it any more except the one-time copy Jobs (k8s/jobs/), read-only.
 # SPEC.md 7.1 req 7 and 14: it stays until one week after phase 1 is verified; then Zeke
 # deletes it by hand. Deleting this claim deletes the data with it (k3s's default storage).
+# No "app" label: a delete by label (for example -l app=taskforge) must never catch this disk.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: taskforge-data
   labels:
-    app: taskforge
     taskforge/do-not-delete: "true"
   annotations:
     taskforge/note: "old SQLite disk, do not delete"
