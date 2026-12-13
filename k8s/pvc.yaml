@@ -1,13 +1,17 @@
-# Disk space for /data, where the SQLite database file lives, so tasks
-# survive restarts and new images.
-# No storageClassName: k3s's default storage (local-path) is used, which keeps
-# the files on the WSL Ubuntu disk.
+# OLD SQLITE DISK, DO NOT DELETE.
+# v1's disk: it holds /data/taskforge.db, the SQLite file with the tasks from before Postgres.
+# Nothing mounts it any more except the one-time copy Jobs (k8s/jobs/), read-only.
+# SPEC.md 7.1 req 7 and 14: it stays until one week after phase 1 is verified; then Zeke
+# deletes it by hand. Deleting this claim deletes the data with it (k3s's default storage).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: taskforge-data
   labels:
     app: taskforge
+    taskforge/do-not-delete: "true"
+  annotations:
+    taskforge/note: "old SQLite disk, do not delete"
 spec:
   accessModes:
     - ReadWriteOnce

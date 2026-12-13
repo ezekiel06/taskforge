@@ -20,6 +20,7 @@ ANY_POSTGRES_IMAGE = re.compile(r"\bpostgres:[\w.\-]+(?:@sha256:[0-9a-fA-F]+)?")
 COMPOSE = ROOT / "compose.yaml"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 CONFTEST = ROOT / "tests" / "conftest.py"
+K8S_POSTGRES = ROOT / "k8s" / "postgres-deployment.yaml"
 
 
 @pytest.fixture(scope="module")
@@ -46,7 +47,7 @@ def test_ci_docker_build_image_matches_tests(ci):
     assert ci["jobs"]["docker-build"]["env"]["POSTGRES_IMAGE"] == conftest.POSTGRES_IMAGE
 
 
-@pytest.mark.parametrize("path", [COMPOSE, CI, CONFTEST], ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [COMPOSE, CI, CONFTEST, K8S_POSTGRES], ids=lambda p: p.name)
 def test_every_postgres_image_reference_is_the_pinned_one(path):
     """No second, unpinned or different postgres image hides elsewhere in these files."""
     refs = ANY_POSTGRES_IMAGE.findall(path.read_text(encoding="utf-8"))
@@ -128,9 +129,14 @@ def sqlite_scan_targets():
     files += sorted((ROOT / ".github" / "workflows").glob("*.yml"))
     files += sorted(p for p in (ROOT / "app").rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     this_file = ROOT / "tests" / "test_postgres_config.py"
-    # test_k8s_manifests.py covers k8s/, which keeps the old SQLite disk until phase 1B
-    # (SPEC 7.1 requirement 7), so it is out of scope here.
-    skip = {this_file, ROOT / "tests" / "test_k8s_manifests.py"}
+    # The one-time copy (scripts/copy_tasks.py) and its tests are the only code allowed to read
+    # SQLite (SPEC 7.1 requirement 1). test_k8s_manifests.py checks k8s/, which keeps the old
+    # SQLite disk until Zeke deletes it by hand (requirement 7).
+    skip = {
+        this_file,
+        ROOT / "tests" / "test_k8s_manifests.py",
+        ROOT / "tests" / "test_copy_tasks.py",
+    }
     files += sorted(p for p in (ROOT / "tests").glob("*.py") if p not in skip)
     return files
 

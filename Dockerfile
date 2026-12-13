@@ -24,6 +24,8 @@ COPY app ./app
 # (`docker compose run --rm migrate`). The app never runs them itself.
 COPY alembic.ini ./
 COPY migrations ./migrations
+# The one-time task copy for k3s (scripts/copy_tasks.py), run as one-off Jobs (k8s/jobs/).
+COPY scripts ./scripts
 
 # Run as an ordinary user, not root.
 RUN useradd --no-create-home --shell /usr/sbin/nologin --uid 10001 taskforge

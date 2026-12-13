@@ -1,0 +1,64 @@
+# One-off: create the two database users (SPEC.md 7.1, req 16). Run once, on a new database,
+# after Postgres is ready. The only thing besides the Postgres server that uses the superuser.
+# Start it with "kubectl create -f" (k8s/README.md), never by applying the whole folder.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: taskforge-create-users
+  labels:
+    app: taskforge-job
+spec:
+  # Removed automatically 10 minutes after it finishes (pod and logs too), so read its
+  # output straight away (k8s/README.md). Never retried: a failure needs a person to look.
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: taskforge-job
+        job: create-users
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # Same ordinary user the Dockerfile creates (uid/gid 10001), never root.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: create-users
+          image: taskforge:v2
+          imagePullPolicy: Never
+          command: ["python", "-m", "app.create_db_users"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: DB_HOST
+              value: taskforge-db
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              value: taskforge
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: taskforge-db-superuser
+                  key: password
+            - name: DB_MIGRATION_USER
+              value: taskforge_migrator
+            - name: DB_MIGRATION_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: taskforge-db-migration
+                  key: password
+            - name: DB_APP_USER
+              value: taskforge_app
+            - name: DB_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: taskforge-db-app
+                  key: password

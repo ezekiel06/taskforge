@@ -187,3 +187,100 @@ def test_tables_added_later_get_the_same_grants(server):
     finally:
         with server.connect("migration") as mig:
             mig.execute("DROP TABLE IF EXISTS later_table")
+
+
+# ---------- the built-in "postgres" database is closed to both users ----------
+
+def connect_to(server, dbname: str, role: str) -> psycopg.Connection:
+    user, password = {
+        "superuser": (server.superuser, server.superuser_password),
+        "migration": (server.migration_user, server.migration_password),
+        "app": (server.app_user, server.app_password),
+    }[role]
+    return psycopg.connect(host="127.0.0.1", port=server.port, dbname=dbname, user=user, password=password)
+
+
+@pytest.mark.parametrize("role", ["app", "migration"])
+def test_users_cannot_connect_to_builtin_postgres_database(server, role):
+    with pytest.raises(psycopg.OperationalError) as exc:
+        connect_to(server, "postgres", role).close()
+    assert "CONNECT privilege" in str(exc.value)
+    # The password is never part of the error.
+    password = server.app_password if role == "app" else server.migration_password
+    assert password not in str(exc.value)
+
+
+@pytest.mark.parametrize("role", ["app", "migration"])
+def test_users_can_still_connect_to_their_own_database(server, role):
+    with connect_to(server, server.db_name, role) as conn:
+        assert conn.execute("SELECT current_database()").fetchone() == (server.db_name,)
+
+
+def test_superuser_can_still_connect_to_builtin_postgres_database(server):
+    with connect_to(server, "postgres", "superuser") as conn:
+        assert conn.execute("SELECT current_database()").fetchone() == ("postgres",)
+
+
+def test_public_has_no_privileges_on_builtin_postgres_database(server):
+    with server.connect("superuser") as conn:
+        rows = conn.execute(
+            "SELECT has_database_privilege('public', 'postgres', 'CONNECT'), "
+            "has_database_privilege('public', 'postgres', 'TEMPORARY'), "
+            "has_database_privilege('public', 'postgres', 'CREATE')"
+        ).fetchone()
+    assert rows == (False, False, False)
+
+
+# ---------- create_db_users.statements: the new REVOKE ----------
+
+def rendered_statements(server, db_name: str) -> list[str]:
+    from app.create_db_users import statements
+
+    with server.connect("superuser") as conn:
+        return [
+            s.as_string(conn)
+            for s in statements(conn, db_name, "mig_user", "mig pw 1", "app_user", "app pw 2")
+        ]
+
+
+REVOKE_BUILTIN = "REVOKE ALL ON DATABASE postgres FROM PUBLIC"
+
+
+def test_statements_revoke_builtin_database_once(server):
+    rendered = rendered_statements(server, "taskforge")
+    assert rendered.count(REVOKE_BUILTIN) == 1
+    assert 'REVOKE ALL ON DATABASE "taskforge" FROM PUBLIC' in rendered
+    # The revoke comes after the app's own database is set up, before the schema grants.
+    own = rendered.index('GRANT CONNECT ON DATABASE "taskforge" TO "mig_user", "app_user"')
+    assert own < rendered.index(REVOKE_BUILTIN) < rendered.index("REVOKE ALL ON SCHEMA public FROM PUBLIC")
+
+
+def test_statements_skip_builtin_revoke_when_app_database_is_postgres(server):
+    """If the app's own database is "postgres", the CONNECT grant for that database must not be
+    undone: only the one revoke for the app's database (by its quoted name) remains."""
+    rendered = rendered_statements(server, "postgres")
+    assert REVOKE_BUILTIN not in rendered
+    assert rendered.count('REVOKE ALL ON DATABASE "postgres" FROM PUBLIC') == 1
+    assert 'GRANT CONNECT ON DATABASE "postgres" TO "mig_user", "app_user"' in rendered
+
+
+@pytest.mark.parametrize("db_name", ["Postgres", "POSTGRES", "postgres ", " postgres", "postgres2"])
+def test_statements_keep_builtin_revoke_for_names_that_only_look_like_postgres(server, db_name):
+    """Only exactly "postgres" is the built-in database; Postgres names are case-sensitive
+    once quoted, so "Postgres" is a different database."""
+    assert REVOKE_BUILTIN in rendered_statements(server, db_name)
+
+
+def test_statements_quote_hostile_database_name(server):
+    evil = 'x"; DROP DATABASE postgres; --'
+    rendered = rendered_statements(server, evil)
+    assert 'REVOKE ALL ON DATABASE "x""; DROP DATABASE postgres; --" FROM PUBLIC' in rendered
+    assert not any(r.startswith("DROP") for r in rendered)
+    assert rendered.count(REVOKE_BUILTIN) == 1
+
+
+def test_statements_hold_no_plain_password(server):
+    rendered = "\n".join(rendered_statements(server, "taskforge"))
+    assert "mig pw 1" not in rendered
+    assert "app pw 2" not in rendered
+    assert rendered.count("SCRAM-SHA-256$") == 2

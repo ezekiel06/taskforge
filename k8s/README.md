@@ -1,23 +1,57 @@
-# Run taskforge on k3s (inside WSL Ubuntu)
+# Run taskforge on k3s (inside WSL Ubuntu), with Postgres
 
-These steps put the app into the k3s already installed in your WSL Ubuntu.
-You run every command yourself. After typing or pasting each command, press **Enter**,
-then wait until the window shows a new prompt before the next one.
+These steps run the app and its Postgres database in the k3s already installed in your WSL Ubuntu.
+You run every command yourself. After typing or pasting each command, press **Enter**, then wait
+until the window shows a new prompt before the next one. If a command prints something different
+from what a step says to expect, **stop** and send the output to Claude.
 
 Two kinds of window are used:
 - **PowerShell window**: Start menu, type `PowerShell`, open "Windows PowerShell".
 - **Ubuntu window**: Start menu, type `Ubuntu`, open "Ubuntu".
 
-Docker Desktop must be running (whale icon in the taskbar tray) for steps 1-2.
+The first `sudo` command in an Ubuntu window asks for your Ubuntu password: type it (nothing shows
+while you type), then press Enter. Docker Desktop must be running (whale icon in the taskbar tray)
+for the PowerShell steps.
 
-What the files in this folder do:
+**Every time you open a new Ubuntu window**, first go to this folder (the commands below rely on it):
+
+    cd "/mnt/c/Users/zekeh/Projects/Agentic Project/k8s"
+
+Press Enter.
+
+## What the files do
+
 | File | What it does |
 |---|---|
-| `deployment.yaml` | Runs 1 copy of the app as an ordinary user (not root), using the image `taskforge:local` you import below. It never downloads an image. |
-| `pvc.yaml` | Asks k3s for 1 GB of disk (k3s's default storage) for `/data`, where the task database lives. Tasks survive restarts. |
-| `service.yaml` | Gives the app a fixed address inside k3s. It is **not** opened to your network; you reach it from this PC only (step 6). |
+| `postgres-deployment.yaml` | Runs Postgres 19 (pinned to an exact image) as its own ordinary user, not root. Its admin (superuser) password comes from a Secret you create in step 4. |
+| `postgres-pvc.yaml` | Postgres's own 1 GB disk (`taskforge-pgdata`). Tasks live here and survive restarts and new images. |
+| `postgres-service.yaml` | Gives Postgres a fixed name inside k3s (`taskforge-db`). Reachable **only inside k3s**, never from your PC or network. |
+| `deployment.yaml` | Runs 1 copy of the app as an ordinary user, using the image `taskforge:v2` you import below (never downloaded). It logs in to Postgres as the app user only. |
+| `service.yaml` | Gives the app a fixed address inside k3s. Not opened to your network; you reach it from this PC only (step 13). |
+| `pvc.yaml` | **The old SQLite disk (`taskforge-data`): do not delete.** It holds the tasks from before Postgres. Nothing uses it after the copy; it stays until one week after the move is checked (step 16). |
+| `jobs/*.yaml` | One-off jobs (a Job runs a command once, then stops): create the database users, run migrations (table changes), copy and check the old tasks. Each removes itself 10 minutes after it finishes, so **read its output straight away**. They are in their own folder so applying this folder never starts one by accident. |
+
+**What deleting a disk does:** k3s's default storage deletes the data together with its claim.
+Deleting `taskforge-pgdata` erases every task in Postgres; deleting `taskforge-data` erases the old
+SQLite file. Never run `kubectl delete -f` on this folder.
+
+**If a job's output never appears** (`logs` gives up after 2 minutes), run this, with the job's
+name from that step (for example `migrate`), and send the output to Claude:
+
+    sudo k3s kubectl describe pod -l job=migrate
+
+**Passwords:** three Secrets (cluster objects for passwords) hold them: `taskforge-db-superuser`,
+`taskforge-db-migration` and `taskforge-db-app`. You create them in step 4 from random passwords
+that are never shown and never typed. The repo only names them. The app gets only the app
+password; the other two are used only by the Postgres server and the one-off jobs.
 
 ---
+
+# Part A: move from SQLite to Postgres (once)
+
+Steps 1-16, in order. The old app keeps running until step 8. The new version gets its own image
+name, `taskforge:v2`, so the old app's image (`taskforge:local`) is never replaced and you can go
+back to the old app at any time (see "If something fails" after step 11, and "Going back" after step 13).
 
 ## 1. Build the image (PowerShell window)
 
@@ -25,15 +59,15 @@ What the files in this folder do:
 
 Press Enter.
 
-    docker build -t taskforge:local .
+    docker build -t taskforge:v2 .
 
-Press Enter. Wait for it to finish (the last lines mention `naming to docker.io/library/taskforge:local`).
+Press Enter. Wait for it to finish (the last lines mention `naming to docker.io/library/taskforge:v2`).
 
 ## 2. Save the image to a file (same PowerShell window)
 
 k3s does not use Docker's images, so the image is copied over as a file.
 
-    docker save taskforge:local -o C:\Users\zekeh\taskforge-image.tar
+    docker save taskforge:v2 -o C:\Users\zekeh\taskforge-image.tar
 
 Press Enter. It finishes with no message.
 
@@ -41,16 +75,13 @@ Press Enter. It finishes with no message.
 
     sudo k3s ctr images import /mnt/c/Users/zekeh/taskforge-image.tar
 
-Press Enter. Type your Ubuntu password when asked (nothing shows while you type), then press Enter.
-It prints a line ending in `done` or `saved`.
-If it shows an error instead (for example one mentioning `not found`), stop here and send the
-error to Claude.
+Press Enter. It prints a line ending in `done` or `saved`.
 
 Check it arrived:
 
     sudo k3s ctr images ls -q | grep taskforge
 
-Press Enter. You should see `docker.io/library/taskforge:local`.
+Press Enter. You should see `docker.io/library/taskforge:v2` (and `docker.io/library/taskforge:local`, the old app's image, which stays).
 
 Delete the file, it is no longer needed:
 
@@ -58,65 +89,320 @@ Delete the file, it is no longer needed:
 
 Press Enter.
 
-## 4. Start the app in k3s (same Ubuntu window)
+## 4. Make the three passwords and their Secrets (same Ubuntu window)
 
-    sudo k3s kubectl apply -f "/mnt/c/Users/zekeh/Projects/Agentic Project/k8s/"
+Make a private folder (only you can open it) and three random passwords in it. Each is 48
+random characters, written straight to a file: you never see or type it. The folder is in
+`/dev/shm`, which lives in memory only, so the files never reach the disk.
 
-Press Enter. You should see three lines: `deployment.apps/taskforge created`,
-`persistentvolumeclaim/taskforge-data created`, `service/taskforge created`.
+    mkdir -m 700 /dev/shm/taskforge-secrets
 
-## 5. Wait until it is running (same Ubuntu window)
+Press Enter.
 
-    sudo k3s kubectl rollout status deployment/taskforge
+    for n in superuser migration app; do openssl rand -hex 24 | tr -d '\n' > /dev/shm/taskforge-secrets/$n; done
 
-Press Enter. Wait for `deployment "taskforge" successfully rolled out` (up to a minute or two).
+Press Enter. It finishes with no message.
 
-If it stays stuck, press **Ctrl+C**, then run this and send the output to Claude:
+Create the three Secrets from those files, one command at a time:
 
-    sudo k3s kubectl describe pod -l app=taskforge
+    sudo k3s kubectl create secret generic taskforge-db-superuser --from-file=password=/dev/shm/taskforge-secrets/superuser
 
-## 6. Open it from this PC (same Ubuntu window)
+Press Enter. Expect `secret/taskforge-db-superuser created`.
 
-    sudo k3s kubectl port-forward svc/taskforge 8080:8000
+    sudo k3s kubectl create secret generic taskforge-db-migration --from-file=password=/dev/shm/taskforge-secrets/migration
 
-Press Enter. It prints two lines, `Forwarding from 127.0.0.1:8080 -> 8000` and
-`Forwarding from [::1]:8080 -> 8000` (both mean "this PC only"). **Leave this window open**:
-it is the bridge to the app. It listens on this PC only (127.0.0.1), not your network.
+Press Enter. Expect `secret/taskforge-db-migration created`.
 
-Open a browser and go to **http://localhost:8080**
+    sudo k3s kubectl create secret generic taskforge-db-app --from-file=password=/dev/shm/taskforge-secrets/app
 
-Port 8080 is used so it does not clash with the Docker container from the Docker
-step, which uses 8000.
+Press Enter. Expect `secret/taskforge-db-app created`.
 
-To close the bridge, click the Ubuntu window and press **Ctrl+C**. The app keeps running in
-k3s; repeat step 6 to reach it again.
+Now delete the password files; k3s keeps its own copy:
 
----
+    shred -u /dev/shm/taskforge-secrets/* && rmdir /dev/shm/taskforge-secrets
 
-The sections below need an Ubuntu window that is free to type in. The window from step 6 is
-busy, so first click it and press **Ctrl+C** to close the bridge (or open a second Ubuntu window).
+Press Enter. It finishes with no message.
 
-## After a code change: put the new version in
+## 5. Start Postgres (same Ubuntu window)
 
-Close the bridge from step 6 first (Ctrl+C in that window): the update replaces the app, which
-breaks the old bridge anyway. Repeat steps 1, 2 and 3, then in the Ubuntu window:
+    sudo k3s kubectl apply -f postgres-pvc.yaml -f postgres-service.yaml -f postgres-deployment.yaml
 
-    sudo k3s kubectl rollout restart deployment/taskforge
+Press Enter. Expect three lines: `persistentvolumeclaim/taskforge-pgdata created`,
+`service/taskforge-db created`, `deployment.apps/taskforge-db created`.
 
-Press Enter, then repeat steps 5 and 6. The image name does not change, so this restart is
-what makes k3s pick up the new image. Your tasks are kept (they live on the disk from `pvc.yaml`).
+    sudo k3s kubectl rollout status deployment/taskforge-db
 
-## Check it is healthy (any time, Ubuntu window)
+Press Enter. Wait for `deployment "taskforge-db" successfully rolled out` (the first start can take
+a minute or two while k3s downloads the Postgres image). If it stays stuck, press **Ctrl+C**, then
+run this and send the output to Claude:
+
+    sudo k3s kubectl describe pod -l app=taskforge-db
+
+## 6. Create the two database users (same Ubuntu window)
+
+The *migration user* owns the tables and is used only to change them; the *app user* can only
+read and write tasks.
+
+    sudo k3s kubectl create -f jobs/create-users.yaml
+
+Press Enter. Expect `job.batch/taskforge-create-users created`. Then show its output:
+
+    sudo k3s kubectl logs -f job/taskforge-create-users --pod-running-timeout=2m
+
+Press Enter. Expect `create_db_users: created 'taskforge_migrator' (migrations) and 'taskforge_app' (app) in database 'taskforge'.`
+
+## 7. Create the tables (same Ubuntu window)
+
+    sudo k3s kubectl create -f jobs/migrate.yaml
+
+Press Enter. Expect `job.batch/taskforge-migrate created`.
+
+    sudo k3s kubectl logs -f job/taskforge-migrate --pod-running-timeout=2m
+
+Press Enter. The last line should be `Running upgrade  -> 0001, Create the tasks table...`.
+(When there is nothing new to run, as on later runs, the last line is `Will assume transactional DDL.` instead; that is fine too.)
+
+## 8. Stop the old app (same Ubuntu window)
+
+From here until step 12 the app is off, so no task can change during the copy.
+
+    sudo k3s kubectl scale deployment/taskforge --replicas=0
+
+Press Enter. Expect `deployment.apps/taskforge scaled`.
 
     sudo k3s kubectl get pods -l app=taskforge
 
-Press Enter. `STATUS` should say `Running` and `READY` should say `1/1`.
+Press Enter. Repeat it (press the Up arrow, then Enter) until it says `No resources found in default namespace.`
+
+## 9. Copy the tasks into Postgres (same Ubuntu window)
+
+This reads the old SQLite file without changing it, and copies every task as the app user.
+Nothing is saved unless every copied task matches.
+
+    sudo k3s kubectl create -f jobs/copy-tasks.yaml
+
+Press Enter. Expect `job.batch/taskforge-copy-tasks created`.
+
+    sudo k3s kubectl logs -f job/taskforge-copy-tasks --pod-running-timeout=2m
+
+Press Enter. Expect `copy_tasks copy: copied N task(s); every task matches the SQLite file. Next: move-id-counter.`
+(N is your number of tasks.)
+
+## 10. Move the ID counter past the copied tasks (same Ubuntu window)
+
+New tasks get the next free ID number. This step, run as the migration user, makes sure that
+number is higher than every copied task's.
+
+    sudo k3s kubectl create -f jobs/move-id-counter.yaml
+
+Press Enter. Expect `job.batch/taskforge-move-id-counter created`.
+
+    sudo k3s kubectl logs -f job/taskforge-move-id-counter --pod-running-timeout=2m
+
+Press Enter. Expect `copy_tasks move-id-counter: ID counter moved: the next new task gets id ...`.
+
+## 11. Check the copy (same Ubuntu window)
+
+Checks the task counts match, every task matches the old file, and adding a task works (it adds a
+test task and takes it back, so nothing is left behind).
+
+    sudo k3s kubectl create -f jobs/verify-copy.yaml
+
+Press Enter. Expect `job.batch/taskforge-verify-copy created`.
+
+    sudo k3s kubectl logs -f job/taskforge-verify-copy --pod-running-timeout=2m
+
+Press Enter. Expect `copy_tasks verify: verified: N task(s) in both, every task matches, and adding a task works (test task removed).`
+
+### If something fails (steps 5-11)
+
+A line with `FAILED` explains what went wrong; nothing is half-saved. Send the output to Claude.
+To have the old app back meanwhile (your tasks are untouched on the old disk):
+
+    sudo k3s kubectl scale deployment/taskforge --replicas=1
+
+Press Enter. A job that failed or finished stays for 10 minutes; starting it again before then
+says `AlreadyExists`. Wait 10 minutes, then repeat the step.
+
+## 12. Start the new app (same Ubuntu window)
+
+    sudo k3s kubectl apply -f .
+
+Press Enter. Expect `deployment.apps/taskforge configured`, `persistentvolumeclaim/taskforge-data configured`
+(that adds its "do not delete" label), and `unchanged` for the other four. (`-f .` applies this
+folder only, not `jobs/`.)
+
+    sudo k3s kubectl rollout status deployment/taskforge
+
+Press Enter. Wait for `deployment "taskforge" successfully rolled out`. If it stays stuck, press
+**Ctrl+C**, then run this and send the output to Claude:
+
+    sudo k3s kubectl logs deployment/taskforge
+
+Check the app no longer uses the old disk:
+
+    sudo k3s kubectl get deployment taskforge -o jsonpath='{.spec.template.spec.volumes}'
+
+Press Enter. It must print **nothing** (just a new prompt). If it prints anything, send it to Claude.
+
+## 13. Open it and check your tasks (same Ubuntu window)
+
+    sudo k3s kubectl port-forward svc/taskforge 8080:8000
+
+Press Enter. It prints `Forwarding from 127.0.0.1:8080 -> 8000` and `Forwarding from [::1]:8080 -> 8000`
+(both mean "this PC only"). **Leave this window open**: it is the bridge to the app.
+
+Open a browser and go to **http://localhost:8080**. Check:
+- every task you had is there, in the same order, with the same text and notes;
+- done tasks are in the Completed list;
+- add a new task: it appears at the bottom of the open tasks. (Delete it afterwards if you like.)
+
+Port 8080 is used so it does not clash with Docker Compose, which uses 8000.
+
+### Going back to the old app (after step 12)
+
+If the new app is wrong and you want the old one back while Claude looks at it, use a second
+Ubuntu window (do the `cd` first):
+
+    sudo k3s kubectl rollout undo deployment/taskforge
+
+Press Enter. This puts back the old app (old image, old SQLite disk) with the tasks as they were
+at step 8; tasks added in the new app since then stay in Postgres but are not shown by the old app.
+
+## 14. Make a backup (a second Ubuntu window)
+
+Open a **second Ubuntu window** (the first is busy with the bridge) and do the `cd` from the top of
+this page. Backups go to `C:\Users\zekeh\taskforge-backups`, outside the repo; they hold every task.
+
+    mkdir -p /mnt/c/Users/zekeh/taskforge-backups
+
+Press Enter.
+
+    sudo k3s kubectl exec deploy/taskforge-db -- pg_dump -U taskforge_migrator -d taskforge -Fc > /mnt/c/Users/zekeh/taskforge-backups/taskforge-$(date +%Y-%m-%d).dump
+
+Press Enter. It finishes with no message. (`pg_dump` is Postgres's export tool; it runs inside the
+Postgres pod as the migration user, which needs no password there.)
+
+    ls -l /mnt/c/Users/zekeh/taskforge-backups
+
+Press Enter. You should see `taskforge-<today's date>.dump` with a size above 0. Note the date in its name.
+
+Now take the backup's fingerprint (task count and a checksum of every task) to compare in step 15:
+
+    sudo k3s kubectl exec deploy/taskforge-db -- psql -U taskforge_app -d taskforge -At -c "SELECT count(*), md5(string_agg(concat_ws('|', id, text, notes, done, position), ',' ORDER BY id)) FROM tasks"
+
+Press Enter. It prints one line like `12|5d41402abc4b2a76b9719d911017c592`. Keep this window open.
+Don't change any task until step 15 is done (or make the backup again).
+
+## 15. Test the backup: restore it into a throwaway database (PowerShell window)
+
+This restores the backup into a separate, temporary Postgres in Docker, never touching k3s.
+It has no network at all (`--network none`: nothing else can reach it) and is deleted at the end.
+
+    docker run -d --name taskforge-restore-test --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+
+Press Enter. It prints a long ID.
+
+    docker exec taskforge-restore-test pg_isready -h 127.0.0.1 -U postgres
+
+Press Enter. Repeat it (Up arrow, Enter) until it says `accepting connections`.
+
+In the next command, replace `2026-12-14` with the date from step 14's file name:
+
+    docker cp C:\Users\zekeh\taskforge-backups\taskforge-2026-12-14.dump taskforge-restore-test:/tmp/backup.dump
+
+Press Enter. Expect `Successfully copied ...`.
+
+    docker exec taskforge-restore-test createdb -U postgres restore_test
+
+Press Enter. It finishes with no message.
+
+    docker exec taskforge-restore-test pg_restore -U postgres -d restore_test --no-owner --no-privileges --exit-on-error /tmp/backup.dump
+
+Press Enter. It finishes with **no message**; any message means it failed (send it to Claude).
+
+    docker exec taskforge-restore-test psql -U postgres -d restore_test -At -c "SELECT count(*), md5(string_agg(concat_ws('|', id, text, notes, done, position), ',' ORDER BY id)) FROM tasks"
+
+Press Enter. The line it prints must be **exactly** the same as the one from step 14. If it is, the
+backup works.
+
+Delete the throwaway database:
+
+    docker rm -f taskforge-restore-test
+
+Press Enter. It prints `taskforge-restore-test`.
+
+## 16. The old SQLite disk: leave it for one week
+
+Do nothing now. The old disk `taskforge-data` (with the SQLite file) stays untouched. **One week
+after** steps 13-15 all worked, you can delete it by hand in an Ubuntu window:
+
+    sudo k3s kubectl delete pvc taskforge-data
+
+Press Enter. That erases the old SQLite file for good. No step here ever deletes it for you.
+Then ask Claude to remove `pvc.yaml` and the two copy jobs from the repo; otherwise the next
+`apply -f .` would create a new, empty disk with the same name.
+
+---
+
+# Part B: everyday tasks
+
+## After a code change: put the new version in
+
+1. Close the bridge from step 13 (click its window, press **Ctrl+C**).
+2. Repeat steps 1, 2 and 3.
+3. If the change adds a migration (a new file in `migrations/versions/`), repeat step 7. Running it
+   when nothing is new is harmless.
+4. In the Ubuntu window:
+
+        sudo k3s kubectl rollout restart deployment/taskforge
+
+   Press Enter, then wait as in step 12 (`rollout status`) and open it as in step 13.
+
+## Make a backup
+
+Repeat steps 14 and 15. Backups are manual for now.
+
+## Restore a backup into k3s (replaces every current task)
+
+This throws away the tasks in Postgres now and puts back the ones in the backup. Ubuntu window:
+
+    sudo k3s kubectl scale deployment/taskforge --replicas=0
+
+Press Enter. In the next command, replace `2026-12-14` with the backup's date:
+
+    sudo k3s kubectl exec -i deploy/taskforge-db -- pg_restore -U taskforge_migrator -d taskforge --clean --if-exists --single-transaction --exit-on-error < /mnt/c/Users/zekeh/taskforge-backups/taskforge-2026-12-14.dump
+
+Press Enter. It finishes with **no message**; any message means nothing was changed (send it to Claude).
+
+Then repeat step 7 (migrations). This is required: it brings an older backup's tables up to date,
+and takes back the app user's write access to the migrations record, which a restore gives back.
+Then start the app again:
+
+    sudo k3s kubectl scale deployment/taskforge --replicas=1
+
+Press Enter, then repeat steps 12 (`rollout status` only) and 13.
+
+## Check it is healthy (any time, Ubuntu window)
+
+    sudo k3s kubectl get pods -l 'app in (taskforge, taskforge-db)'
+
+Press Enter. Both lines should say `Running` under `STATUS` and `1/1` under `READY`.
 
 ## Stop the app but keep your tasks (Ubuntu window)
 
-    sudo k3s kubectl delete deployment/taskforge service/taskforge
+    sudo k3s kubectl scale deployment/taskforge deployment/taskforge-db --replicas=0
 
-Press Enter. Running step 4 again brings it back with the same tasks.
+Press Enter. Tasks stay on the `taskforge-pgdata` disk. To start again, scale `taskforge-db` back
+to 1 first, then `taskforge`:
 
-**Warning:** `sudo k3s kubectl delete -f ".../k8s/"` would also delete `taskforge-data`,
-which **erases every task**. Only do that if you mean to wipe the data.
+    sudo k3s kubectl scale deployment/taskforge-db --replicas=1
+
+Press Enter, wait for `rollout status deployment/taskforge-db` as in step 5, then:
+
+    sudo k3s kubectl scale deployment/taskforge --replicas=1
+
+Press Enter.
+
+**Warning:** `sudo k3s kubectl delete -f .` in this folder would also delete both disks, which
+**erases every task** and the old SQLite file. Never run it.

@@ -1,0 +1,15 @@
+# Postgres's own disk, so tasks survive restarts and new images (SPEC.md 7.1, req 6).
+# No storageClassName: k3s's default storage (local-path), which keeps the files on the WSL
+# Ubuntu disk. Deleting this claim DELETES THE DATA with it (local-path's default); see k8s/README.md.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: taskforge-pgdata
+  labels:
+    app: taskforge-db
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

@@ -125,7 +125,12 @@ and pull requests where the repo shows it.
   drops all extra Linux permissions, can't gain new ones, and gets no Kubernetes credentials.
 - **Reachable from this PC only.** v1 has no login, so Docker is published on `127.0.0.1` and the
   k3s service is internal, reached only through a port-forward (a bridge that listens on this PC
-  only).
+  only). Postgres is never reachable from the PC or the network: no published port in Compose,
+  and a cluster-internal address only in k3s.
+- **Database logins kept apart.** The app logs in as a user that can only read and write tasks;
+  a separate migration user changes tables; the Postgres superuser is used only by Postgres itself
+  and the one-time user setup. In k3s each password is a Kubernetes Secret created by hand from a
+  random value, never stored in git or in the image, and the app pod only gets its own.
 - **Agents are fenced in** by the hooks described above.
 
 ---
@@ -187,16 +192,26 @@ This runs every test, including browser tests in headless Chromium (that is why
 
 ## Deploy to k3s
 
-> **Don't rebuild or redeploy k3s from this code until v2 phase 1B is built.** The k3s files
-> in `k8s/` still describe the v1 (SQLite) setup; an image built from this code needs Postgres
-> and its settings, which k3s doesn't have yet, so the app would stop at startup and keep
-> restarting. To redeploy v1, build from commit `43429c5` (the last v1 commit on `main`).
-
 **k3s** is a lightweight version of Kubernetes (a system that runs and restarts containers). Here
 it runs inside WSL Ubuntu (Linux running inside Windows) on the same PC. The manifests (files
-that tell k3s what to run) are in [`k8s/`](k8s/) and the full
-step-by-step guide, including updating, health checks and stopping safely, is in
-**[k8s/README.md](k8s/README.md)**.
+that tell k3s what to run) are in [`k8s/`](k8s/): the app, Postgres 19 with its own disk, and
+one-off **Jobs** (commands k3s runs once, then removes 10 minutes later) in [`k8s/jobs/`](k8s/jobs/).
+
+The full numbered guide is **[k8s/README.md](k8s/README.md)**. It covers:
+
+- **Moving from SQLite to Postgres (once):** create the three passwords as Secrets without ever
+  seeing or typing them, start Postgres, create the two database users, run the migrations, stop
+  the old app, copy the tasks from the old SQLite disk (as the app user, checked task by task),
+  move Postgres's ID counter past them (as the migration user), check the copy, then start the
+  new app. The copy runs inside k3s, so no SQLite file leaves the cluster.
+- **Backups:** a manual `pg_dump` (Postgres's export tool) to `C:\Users\zekeh\taskforge-backups`,
+  outside the repo, and a restore test into a throwaway Postgres in Docker that must give the same
+  task count and checksum. Also how to restore a backup into k3s. Scheduled backups come later.
+- Updating to a new version (run the migrations Job before restarting the app), health checks
+  and stopping safely.
+
+The old SQLite disk (`k8s/pvc.yaml`) is kept, labeled "do not delete", until one week after the
+move is checked; then Zeke deletes it by hand.
 
 ---
 
@@ -212,14 +227,17 @@ step-by-step guide, including updating, health checks and stopping safely, is in
 - **Malformed task IDs** (letters, 0, out of range) get FastAPI's bare error response instead of
   a styled page (an accepted decision in SPEC.md). A task that doesn't exist shows the main page
   with a notice.
-- **k3s still runs the v1 (SQLite) setup** until v2 phase 1B (below) moves it to Postgres.
+- **Backups are manual** (`pg_dump`, see k8s/README.md). Scheduled backups come later.
+- **No encryption (TLS) between the app and Postgres**: one PC, cluster-internal traffic only.
+  To be revisited in a later phase.
 
 ## v2 plan
 
 v2 is the second trip through the same pipeline. Everything in this section is approved in
 [SPEC.md](SPEC.md) (section 7). Phase 1 is being built in two parts:
 **1A (built)**: Postgres for local development (Compose), CI and tests, as described above.
-**1B (not built yet)**: Postgres on k3s, the one-time copy of the k3s tasks, and backups.
+**1B (built, not yet deployed)**: Postgres on k3s, the one-time copy of the k3s tasks, and
+backups ([k8s/README.md](k8s/README.md)).
 
 **Phase 1: Postgres** (detailed in SPEC.md section 7.1). Replace SQLite with
 [Postgres](https://www.postgresql.org/), a database that runs as its own server program, everywhere

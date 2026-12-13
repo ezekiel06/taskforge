@@ -1,6 +1,9 @@
 # Runs one copy of taskforge on k3s.
-# The image taskforge:local is imported into k3s by hand (see k8s/README.md);
+# The image taskforge:v2 is imported into k3s by hand (see k8s/README.md);
 # it is never downloaded from a registry.
+# Tasks live in Postgres (postgres-*.yaml). The app logs in as the app user only; its password
+# comes from the Secret taskforge-db-app, which Zeke creates by hand (k8s/README.md).
+# The old SQLite disk (pvc.yaml) is no longer mounted.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -9,8 +12,7 @@ metadata:
     app: taskforge
 spec:
   replicas: 1
-  # Stop the old copy before starting a new one. SQLite is one file on one
-  # disk (ReadWriteOnce), so two copies must never run at the same time.
+  # Stop the old copy before starting a new one (one copy at a time, as in v1).
   strategy:
     type: Recreate
   selector:
@@ -24,16 +26,13 @@ spec:
       # The app needs no access to the Kubernetes API.
       automountServiceAccountToken: false
       # Same ordinary user the Dockerfile creates (uid/gid 10001), never root.
-      # k3s's default storage creates /data open to any user, so this user can
-      # write there; fsGroup only matters if other storage is used later.
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         runAsGroup: 10001
-        fsGroup: 10001
       containers:
         - name: taskforge
-          image: taskforge:local
+          image: taskforge:v2
           # Never: use only the image already imported into k3s.
           imagePullPolicy: Never
           ports:
@@ -43,11 +42,19 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
-          # DATABASE_PATH=/data/taskforge.db is already set in the Dockerfile.
-          volumeMounts:
-            - name: data
-              mountPath: /data
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: taskforge-data
+          # Where Postgres is, and the app user's login. Nothing else: no superuser or
+          # migration credentials ever reach this pod.
+          env:
+            - name: DB_HOST
+              value: taskforge-db
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              value: taskforge
+            - name: DB_APP_USER
+              value: taskforge_app
+            - name: DB_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: taskforge-db-app
+                  key: password

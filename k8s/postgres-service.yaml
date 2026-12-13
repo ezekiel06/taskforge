@@ -1,0 +1,17 @@
+# A fixed name for Postgres inside k3s: the app reaches it as taskforge-db:5432.
+# ClusterIP: reachable only from inside the cluster (SPEC.md 7.1, req 6). No NodePort,
+# LoadBalancer or hostPort, and no port-forward to it is ever needed.
+apiVersion: v1
+kind: Service
+metadata:
+  name: taskforge-db
+  labels:
+    app: taskforge-db
+spec:
+  type: ClusterIP
+  selector:
+    app: taskforge-db
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
