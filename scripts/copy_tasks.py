@@ -91,11 +91,15 @@ def _checked(row: tuple) -> tuple:
 def _connect(role: str) -> Connection:
     try:
         db_settings = settings.load(role)
+        wait_s = settings.connect_wait_seconds()
     except settings.SettingsError as exc:
         raise CopyError(str(exc)) from None
-    engine = create_engine(db_settings.url(), echo=False, hide_parameters=True, poolclass=NullPool)
+    engine = create_engine(
+        db_settings.url(), echo=False, hide_parameters=True, poolclass=NullPool,
+        connect_args=settings.connect_args(wait_s),
+    )
     try:
-        conn = engine.connect()
+        conn = settings.connect_with_retry(engine.connect, db_settings, PREFIX, wait_s)
     except Exception as exc:  # noqa: BLE001 - driver, DNS or bad host name: all mean "can't connect"
         raise CopyError(settings.connection_failure(db_settings, exc)) from None
     if conn.execute(text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")).scalar():

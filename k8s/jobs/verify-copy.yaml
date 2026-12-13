@@ -44,6 +44,10 @@ spec:
               value: "5432"
             - name: DB_NAME
               value: taskforge
+            # Wait up to 60 seconds for the first database connection: for its first few seconds
+            # a new pod is blocked by the NetworkPolicy, until k3s's controller has added it.
+            - name: DB_CONNECT_WAIT_SECONDS
+              value: "60"
             - name: DB_APP_USER
               value: taskforge_app
             - name: DB_APP_PASSWORD

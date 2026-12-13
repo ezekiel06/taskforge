@@ -112,9 +112,21 @@ def main() -> None:
         sys.exit(f"create_db_users: {exc}")
     if migrator == app:
         sys.exit("create_db_users: DB_MIGRATION_USER and DB_APP_USER must be different users.")
+    try:
+        wait_s = settings.connect_wait_seconds()
+    except settings.SettingsError as exc:
+        sys.exit(f"create_db_users: {exc}")
     target = settings.DatabaseSettings(host, port_number, db_name, superuser, super_pw)
     try:
-        conn = psycopg.connect(host=host, port=port_number, dbname=db_name, user=superuser, password=super_pw)
+        conn = settings.connect_with_retry(
+            lambda: psycopg.connect(
+                host=host, port=port_number, dbname=db_name, user=superuser, password=super_pw,
+                **settings.connect_args(wait_s),
+            ),
+            target,
+            "create_db_users",
+            wait_s,
+        )
     except Exception as exc:  # noqa: BLE001 - driver, DNS or bad host name: all mean "can't connect"
         sys.exit(f"create_db_users: {settings.connection_failure(target, exc)}")
     try:
