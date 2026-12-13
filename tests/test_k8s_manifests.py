@@ -109,7 +109,7 @@ def job(name: str) -> dict:
 def test_k8s_folder_holds_only_the_reviewed_files():
     # README step 12 applies the whole folder (not jobs/), so any new file there goes live.
     assert sorted(p.name for p in K8S.iterdir()) == [
-        "README.md", "deployment.yaml", "jobs", "postgres-deployment.yaml",
+        "README.md", "deployment.yaml", "jobs", "postgres-deployment.yaml", "postgres-networkpolicy.yaml",
         "postgres-pvc.yaml", "postgres-service.yaml", "pvc.yaml", "service.yaml",
     ]
     assert sorted(p.name for p in JOBS.iterdir()) == JOB_FILES
@@ -326,6 +326,10 @@ def test_pod_runs_as_non_root_with_nothing_extra(path):
     pod = pod_spec(obj)
     assert pod["automountServiceAccountToken"] is False
     assert pod["securityContext"]["runAsNonRoot"] is True
+    # The container runtime's standard system-call filter (SPEC 9, 2026-12-13), set for the whole pod
+    # and not switched off for the container.
+    assert pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert "seccompProfile" not in container(obj).get("securityContext", {})
     assert pod["securityContext"]["runAsUser"] not in (0, None)
     c = container(obj)
     assert c["securityContext"]["allowPrivilegeEscalation"] is False
@@ -441,6 +445,101 @@ def test_readme_backup_only_gets_its_name_once_complete(readme):
         'sudo k3s kubectl exec deploy/taskforge-db -- pg_dump -U taskforge_migrator -d taskforge -Fc '
         '> "$f.partial" && mv "$f.partial" "$f"'
     ]
+
+
+# ---------- NetworkPolicy: who may reach Postgres ----------
+
+@pytest.fixture
+def netpol() -> dict:
+    return load(K8S / "postgres-networkpolicy.yaml")
+
+
+def test_networkpolicy_selects_the_postgres_pods(netpol, db):
+    assert netpol["kind"] == "NetworkPolicy"
+    assert netpol["apiVersion"] == "networking.k8s.io/v1"
+    selector = netpol["spec"]["podSelector"]
+    assert selector == {"matchLabels": {"app": "taskforge-db"}}
+    assert selector["matchLabels"].items() <= db["spec"]["template"]["metadata"]["labels"].items()
+    # Ingress only: incoming connections are limited; Postgres's own outgoing traffic is untouched.
+    assert netpol["spec"]["policyTypes"] == ["Ingress"]
+
+
+def test_networkpolicy_admits_only_the_app_and_job_pods_on_5432(netpol):
+    rules = netpol["spec"]["ingress"]
+    assert len(rules) == 1
+    rule = rules[0]
+    assert rule["ports"] == [{"protocol": "TCP", "port": 5432}]
+    # Exactly one peer: a podSelector with no namespaceSelector (this namespace only) and no
+    # ipBlock (which would let addresses outside the cluster in).
+    assert rule["from"] == [{
+        "podSelector": {"matchExpressions": [
+            {"key": "app", "operator": "In", "values": ["taskforge", "taskforge-job"]},
+        ]},
+    }]
+
+
+def test_every_pod_that_needs_postgres_is_admitted_and_nothing_else_is(netpol):
+    admitted = set(netpol["spec"]["ingress"][0]["from"][0]["podSelector"]["matchExpressions"][0]["values"])
+    for path in all_manifests():
+        obj = load(path)
+        if obj["kind"] not in ("Deployment", "Job"):
+            continue
+        app_label = obj["spec"]["template"]["metadata"]["labels"]["app"]
+        needs_db = "DB_HOST" in env_of(obj)
+        if needs_db:
+            assert app_label in admitted, path.name
+            assert env_of(obj)["DB_HOST"] == "taskforge-db", path.name
+        else:
+            # Only Postgres itself has no DB_HOST; it is the protected pod, not a client.
+            assert app_label == "taskforge-db", path.name
+
+
+def test_readme_applies_the_networkpolicy_with_postgres_in_step_5(readme):
+    step5 = readme.split("## 5. Start Postgres")[1].split("## 6.")[0]
+    assert "-f postgres-networkpolicy.yaml" in step5
+    # The rule goes in before Postgres starts, so it is never reachable without it.
+    assert step5.index("-f postgres-networkpolicy.yaml") < step5.index("-f postgres-deployment.yaml")
+
+
+def test_readme_hardening_steps(readme):
+    step17 = readme.split("## 17.")[1].split("## 18.")[0]
+    step18 = readme.split("## 18.")[1].split("# Part B")[0]
+    assert ('sudo k3s kubectl exec deploy/taskforge-db -- psql -U postgres -d taskforge -v ON_ERROR_STOP=1 '
+            '-c "REVOKE ALL ON DATABASE postgres FROM PUBLIC" -c "REVOKE ALL ON DATABASE template1 FROM PUBLIC"') in step17
+    assert "sudo k3s kubectl apply -f ." in step17
+    # Test step: an unlabeled pod is blocked, a Job-labeled pod gets through, another namespace is
+    # blocked even with the label, both users are refused template1, every pod has seccomp,
+    # and the app still works.
+    runs = [line.strip() for line in step18.splitlines() if "kubectl run np-test" in line]
+    assert len(runs) == 3
+    unlabeled, labeled, other_ns = runs
+    assert "--labels" not in unlabeled and " -n " not in unlabeled
+    assert "--labels=app=taskforge-job" in labeled and " -n " not in labeled
+    assert "-n monitoring" in other_ns and "--labels=app=taskforge-job" in other_ns
+    for run in runs:
+        # Throwaway: removed afterwards, never restarted, pinned image, nothing exposed.
+        assert "--rm -i --restart=Never" in run
+        assert f"--image={conftest.POSTGRES_IMAGE} " in run
+        assert "--port" not in run and "--expose" not in run
+        # A test pod labeled app=taskforge would be picked up by the app's Service.
+        assert not re.search(r"\bapp=taskforge(-db)?(?![\w-])", run), run
+    assert "psql -U taskforge_app -d template1" in step18
+    assert "psql -U taskforge_migrator -d template1" in step18
+    assert "seccompProfile.type" in step18
+    assert "step 13" in step18 and "step 7" in step18
+
+
+def test_top_readme_gives_the_compose_one_time_revoke():
+    top = (K8S.parent / "README.md").read_text(encoding="utf-8")
+    assert ('docker compose exec db psql -U postgres -d taskforge -v ON_ERROR_STOP=1 '
+            '-c "REVOKE ALL ON DATABASE postgres FROM PUBLIC" -c "REVOKE ALL ON DATABASE template1 FROM PUBLIC"') in top
+    assert 'docker compose exec db psql -U taskforge_app -d template1 -c "SELECT 1"' in top
+
+
+@pytest.mark.parametrize("name", ["README.md", "k8s/README.md", "SPEC.md", "CLAUDE.md"])
+def test_docs_hold_no_leftover_template_placeholders(name):
+    text = (K8S.parent / name).read_text(encoding="utf-8")
+    assert not re.search(r"\{[A-Z_]{2,}\}", text), name
 
 
 def test_readme_checks_disk_labels_after_apply(readme):

@@ -26,6 +26,7 @@ Press Enter.
 | `postgres-deployment.yaml` | Runs Postgres 19 (pinned to an exact image) as its own ordinary user, not root. Its admin (superuser) password comes from a Secret you create in step 4. |
 | `postgres-pvc.yaml` | Postgres's own 1 GB disk (`taskforge-pgdata`). Tasks live here and survive restarts and new images. |
 | `postgres-service.yaml` | Gives Postgres a fixed name inside k3s (`taskforge-db`). Reachable **only inside k3s**, never from your PC or network. |
+| `postgres-networkpolicy.yaml` | A network rule: inside k3s, only the app's pods and the one-off jobs' pods may reach Postgres. Every other pod is blocked (step 18 checks it). |
 | `deployment.yaml` | Runs 1 copy of the app as an ordinary user, using the image `taskforge:v2` you import below (never downloaded). It logs in to Postgres as the app user only. |
 | `service.yaml` | Gives the app a fixed address inside k3s. Not opened to your network; you reach it from this PC only (step 13). |
 | `pvc.yaml` | **The old SQLite disk (`taskforge-data`): do not delete.** It holds the tasks from before Postgres. Nothing uses it after the copy; it stays until one week after the move is checked (step 16). |
@@ -125,10 +126,11 @@ Press Enter. It finishes with no message.
 
 ## 5. Start Postgres (same Ubuntu window)
 
-    sudo k3s kubectl apply -f postgres-pvc.yaml -f postgres-service.yaml -f postgres-deployment.yaml
+    sudo k3s kubectl apply -f postgres-pvc.yaml -f postgres-service.yaml -f postgres-networkpolicy.yaml -f postgres-deployment.yaml
 
-Press Enter. Expect three lines: `persistentvolumeclaim/taskforge-pgdata created`,
-`service/taskforge-db created`, `deployment.apps/taskforge-db created`.
+Press Enter. Expect four lines: `persistentvolumeclaim/taskforge-pgdata created`,
+`service/taskforge-db created`, `networkpolicy.networking.k8s.io/taskforge-db-ingress created`,
+`deployment.apps/taskforge-db created`.
 
     sudo k3s kubectl rollout status deployment/taskforge-db
 
@@ -230,7 +232,7 @@ says `AlreadyExists`. Wait 10 minutes, then repeat the step.
 
 Press Enter. Expect `deployment.apps/taskforge configured`, `persistentvolumeclaim/taskforge-data configured`
 (that adds its "do not delete" label and removes its general `app` label), and `unchanged` for the
-other four. (`-f .` applies this folder only, not `jobs/`.)
+other five. (`-f .` applies this folder only, not `jobs/`.)
 
 Check neither disk has an `app` label, so a delete by label can never catch it:
 
@@ -368,6 +370,122 @@ after** steps 13-15 all worked, you can delete it by hand in an Ubuntu window:
 Press Enter. That erases the old SQLite file for good. No step here ever deletes it for you.
 Then ask Claude to remove `pvc.yaml` and the two copy jobs from the repo; otherwise the next
 `apply -f .` would create a new, empty disk with the same name.
+
+---
+
+# Part C: lock Postgres down further (steps 17-18)
+
+These add three protections:
+- **Only taskforge's own pods can reach Postgres** (`postgres-networkpolicy.yaml`). Any other pod in
+  k3s, including the monitoring tools, is blocked. `kubectl exec` (used for backups) still works.
+  Two limits of such a rule: programs running directly in WSL Ubuntu (not in a pod), and pods
+  that use the machine's own network (`hostNetwork`), are not covered by it; and it trusts pod
+  labels, so anyone who can create pods in k3s could copy the label. In both cases the database
+  password still protects Postgres.
+- **Neither database user can open Postgres's built-in databases** `postgres` and `template1`,
+  only the `taskforge` database.
+- **Every pod runs with the container runtime's standard limit on system calls** (`seccompProfile`).
+
+Which steps to do:
+- **You haven't started Part A yet:** Part A already includes all three. Skip step 17; do step 18
+  right after step 15.
+- **You ran step 5 or step 6 with an older copy of this guide** (Part A done, or half done): finish
+  Part A up to step 15, then do step 17 once, then step 18. In that case step 12 may also say
+  `networkpolicy.networking.k8s.io/taskforge-db-ingress created` and `deployment.apps/taskforge-db configured`;
+  that is fine.
+
+Step 17 is harmless to repeat.
+
+## 17. Apply it to the running k3s (Ubuntu window)
+
+Do the `cd` from the top of this page first. If the bridge from step 13 is open, close it (click its
+window, press **Ctrl+C**): the app restarts in this step.
+
+Block both users from the built-in databases. This runs inside the Postgres pod as the Postgres
+admin user (superuser), once, like the user setup in step 6; it needs no password there:
+
+    sudo k3s kubectl exec deploy/taskforge-db -- psql -U postgres -d taskforge -v ON_ERROR_STOP=1 -c "REVOKE ALL ON DATABASE postgres FROM PUBLIC" -c "REVOKE ALL ON DATABASE template1 FROM PUBLIC"
+
+Press Enter. Expect `REVOKE` twice.
+
+Add the network rule and the system-call limit:
+
+    sudo k3s kubectl apply -f .
+
+Press Enter. Expect `networkpolicy.networking.k8s.io/taskforge-db-ingress created`,
+`deployment.apps/taskforge-db configured`, `deployment.apps/taskforge configured`, and `unchanged`
+for the other four. Postgres and the app restart; for a few seconds the app may show an error.
+(If step 17 was already done before, all seven say `unchanged` and nothing restarts; that is fine.)
+
+    sudo k3s kubectl rollout status deployment/taskforge-db
+
+Press Enter. Wait for `deployment "taskforge-db" successfully rolled out`.
+
+    sudo k3s kubectl rollout status deployment/taskforge
+
+Press Enter. Wait for `deployment "taskforge" successfully rolled out`. If either stays stuck, press
+**Ctrl+C**, then run `sudo k3s kubectl describe pod -l app=taskforge-db` (or `-l app=taskforge`)
+and send the output to Claude.
+
+## 18. Check it works (Ubuntu window)
+
+Each command below starts a throwaway test pod (`np-test`) that tries to reach Postgres, prints
+the answer, and deletes itself. It may also print `If you don't see a command prompt, try pressing
+enter.`; you don't need to press anything, just wait for the result. If a check is interrupted
+(Ctrl+C or a closed window) and the next one says `AlreadyExists`, remove the leftover test pod
+with `sudo k3s kubectl delete pod np-test` (add `-n monitoring` for check 3), press Enter, and repeat.
+
+**1. A pod without taskforge's labels is blocked:**
+
+    sudo k3s kubectl run np-test --rm -i --restart=Never --image=postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e -- pg_isready -h taskforge-db -p 5432 -t 5
+
+Press Enter. Within about 5 seconds expect `taskforge-db:5432 - no response`, then
+`pod "np-test" deleted` (a line saying `terminated (Error)` is expected too: "no response" counts
+as an error). If it says `accepting connections`, the rule is not working (k3s may have been
+installed with network policies turned off): send it to Claude.
+
+**2. A pod with the Jobs' label gets through** (this proves Postgres itself is up):
+
+    sudo k3s kubectl run np-test --rm -i --restart=Never --labels=app=taskforge-job --image=postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e -- pg_isready -h taskforge-db -p 5432 -t 5
+
+Press Enter. Expect `taskforge-db:5432 - accepting connections`, then `pod "np-test" deleted`.
+
+**3. Pods in other namespaces are blocked, even with that label.** First check whether the
+monitoring namespace exists:
+
+    sudo k3s kubectl get namespace monitoring
+
+Press Enter. If it says `NotFound`, skip to check 4. Otherwise:
+
+    sudo k3s kubectl run np-test -n monitoring --rm -i --restart=Never --labels=app=taskforge-job --image=postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e -- pg_isready -h taskforge-db.default -p 5432 -t 5
+
+Press Enter. Expect `taskforge-db.default:5432 - no response`, then `pod "np-test" deleted`.
+If it prints anything else (for example a line with `forbidden`), send it to Claude.
+
+**4. Neither user can open `template1`:**
+
+    sudo k3s kubectl exec deploy/taskforge-db -- psql -U taskforge_app -d template1 -c "SELECT 1"
+
+Press Enter. Expect an error with `User does not have CONNECT privilege.`, followed by
+`command terminated with exit code 2`.
+
+    sudo k3s kubectl exec deploy/taskforge-db -- psql -U taskforge_migrator -d template1 -c "SELECT 1"
+
+Press Enter. Expect the same error.
+
+**5. Every pod has the system-call limit:**
+
+    sudo k3s kubectl get pods -l 'app in (taskforge, taskforge-db)' -o custom-columns=NAME:.metadata.name,SECCOMP:.spec.securityContext.seccompProfile.type
+
+Press Enter. Both lines must say `RuntimeDefault` in the `SECCOMP` column. (The jobs' pods are gone
+10 minutes after they finish, so they can't be listed here; the repo's tests check their files.)
+
+**6. Jobs and backups still reach Postgres.** Repeat step 7 (migrations): it must end with
+`Will assume transactional DDL.` and no error. Then run the fingerprint command from step 14
+(the `psql ... md5(...)` one): it must print a line like `12|5d41...`.
+
+**7. The app still works.** Do step 13: open http://localhost:8080, check your tasks are there, and
+add a task. It must appear. (Delete it afterwards if you like.)
 
 ---
 

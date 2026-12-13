@@ -43,7 +43,7 @@ SPEC.md  ->  agents build on a branch  ->  CI checks on the pull request  ->  Ze
 
 ### 1. Spec
 [SPEC.md](SPEC.md) is the source of truth: features, what is out of scope, the tech stack,
-security rules and a decisions log. It is versioned (currently v1.5), and Zeke approves each new
+security rules and a decisions log. It is versioned (currently v1.6), and Zeke approves each new
 version. If a request conflicts with the spec, agents stop and ask instead of guessing.
 
 ### 2. Agents
@@ -127,9 +127,13 @@ and pull requests where the repo shows it.
   k3s service is internal, reached only through a port-forward (a bridge that listens on this PC
   only). Postgres is never reachable from the PC or the network: no published port in Compose,
   and a cluster-internal address only in k3s.
+- **Postgres is fenced in on k3s.** A network rule lets only taskforge's own pods reach it, the
+  two database users can't open Postgres's built-in databases, and every pod runs with the
+  container runtime's standard system-call limit (seccomp).
 - **Database logins kept apart.** The app logs in as a user that can only read and write tasks;
   a separate migration user changes tables; the Postgres superuser is used only by Postgres itself
-  and the one-time user setup. In k3s each password is a Kubernetes Secret created by hand from a
+  and the one-time setup (creating the users, plus a one-time command for databases made before
+  2026-12-13). In k3s each password is a Kubernetes Secret created by hand from a
   random value, never stored in git or in the image, and the app pod only gets its own.
 - **Agents are fenced in** by the hooks described above.
 
@@ -161,7 +165,8 @@ What the steps mean:
 - **Two database users** (SPEC.md 7.1): the *migration user* owns the tables and is used only to
   create or change them; the *app user* is what the running app logs in as and can only read and
   write tasks. The Postgres *superuser* (all-powerful admin login) is used only by Postgres itself
-  and by `create-users`.
+  and the one-time setup: `create-users`, plus the one-time command below for databases created
+  before 2026-12-13.
 - **Migrations** are small numbered scripts in [`migrations/versions/`](migrations/versions/) that
   create or change tables. [Alembic](https://alembic.sqlalchemy.org/) records which have run, so
   `migrate` is safe to run again. The app never runs them itself: after pulling a change that adds
@@ -170,6 +175,23 @@ What the steps mean:
   `compose.yaml` talk to it. The app itself listens on `127.0.0.1` only.
 - If a database setting is missing or Postgres can't be reached, the app stops at startup with a
   message saying which (it never shows a password).
+
+**Existing local database (once).** `create-users` now blocks both users from Postgres's
+built-in databases `postgres` and `template1`, but a database set up earlier (or with an older
+`taskforge:dev` image) may not have it. Run this once, whatever the date: it is harmless if already
+done. In Command Prompt in the project folder, with `docker compose up -d db` running, press Enter
+after it. It runs inside the database container as the
+Postgres admin user, needs no password there, and prints `REVOKE` twice:
+
+    docker compose exec db psql -U postgres -d taskforge -v ON_ERROR_STOP=1 -c "REVOKE ALL ON DATABASE postgres FROM PUBLIC" -c "REVOKE ALL ON DATABASE template1 FROM PUBLIC"
+
+To check it, run this and press Enter (use your `DB_APP_USER` from `.env` if you changed it).
+It must show `User does not have CONNECT privilege.`:
+
+    docker compose exec db psql -U taskforge_app -d template1 -c "SELECT 1"
+
+Nothing else is needed locally: Docker already applies its standard system-call limit to every
+container, and only the containers in `compose.yaml` can reach the database.
 
 To turn on the local secret scan before each commit (one time, in the project's virtual environment):
 
@@ -207,6 +229,9 @@ The full numbered guide is **[k8s/README.md](k8s/README.md)**. It covers:
 - **Backups:** a manual `pg_dump` (Postgres's export tool) to `C:\Users\zekeh\taskforge-backups`,
   outside the repo, and a restore test into a throwaway Postgres in Docker that must give the same
   task count and checksum. Also how to restore a backup into k3s. Scheduled backups come later.
+- **Locking Postgres down further (Part C):** only taskforge's own pods may reach Postgres (a
+  NetworkPolicy), neither database user may open Postgres's built-in databases, and every pod runs
+  with the standard system-call limit (seccomp). Includes test steps that prove each one.
 - Updating to a new version (run the migrations Job before restarting the app), health checks
   and stopping safely.
 
