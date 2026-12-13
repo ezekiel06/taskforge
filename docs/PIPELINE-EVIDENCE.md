@@ -1,14 +1,17 @@
 # Pipeline evidence: mistakes the pipeline caught
 
-These are real cases from building taskforge where a mistake was made and caught before it
-was merged. Each one lists what went wrong, what caught it (where that's known), and what
+These are real cases from building taskforge where a mistake was made and caught. Cases 1-7
+were caught before they were merged; case 8 was caught after merge, during a live deploy. Each
+one lists what went wrong, what caught it (where that's known), and what
 changed.
 
 **How to read the "Evidence" lines.** Each case was checked against the git history (the
 saved record of every change, where each saved change is a **commit**) and the GitHub pull
 requests (PRs). Where a commit or PR shows it, there's a link. Where the repo can only show
 part of the story, the rest is marked **from session notes, not verifiable in repo**. Session
-notes are the record from the AI working sessions. They aren't stored in this repo.
+notes are the record from the AI working sessions. They aren't stored in this repo. Results
+that Zeke saw on his own k3s cluster are marked **from the live k3s run, not verifiable in
+repo**.
 
 A note on authorship: every commit in this repo is recorded under Zeke's git name, including
 the ones agents made. Agent-made commits usually end with a `Co-Authored-By: Claude` line, so
@@ -132,3 +135,33 @@ that line is the main way to tell them apart in the history.
     agents in each session and aren't stored here. In the repo, the
     [`code-reviewer`](../.claude/agents/code-reviewer.md) agent also checks that a change does
     what SPEC.md says, "nothing more".
+
+## 8. New pods couldn't reach Postgres for their first few seconds
+
+Unlike the cases above, this one was not caught before merge. The test suite passed; the
+problem only showed up when Zeke ran the real deploy on k3s on 2026-12-13.
+
+- **What went wrong:** Phase 1B added a NetworkPolicy (a k3s network rule) that lets only
+  taskforge's own pods reach Postgres. On the live cluster, a brand-new pod is blocked for its
+  first few seconds, until k3s has added that pod to the rule (from the live k3s run, not
+  verifiable in repo). The one-off Jobs (create users,
+  migrate, copy tasks, and so on) connect as soon as they start, so they could fail even though
+  nothing was wrong with them. The automated tests run Postgres in Docker without k3s, so they
+  could not see this.
+- **What caught it:** Zeke's live run of the step 18 checks. A test pod with the right label
+  got "no response" from Postgres right away, but "accepting connections" after `sleep 15`
+  (from the live k3s run, not verifiable in repo).
+- **What changed:** [PR #20](https://github.com/ezekiel06/taskforge/pull/20): every Job now
+  retries its first connection for up to 60 seconds (`DB_CONNECT_WAIT_SECONDS=60`). Only
+  "can't reach the database yet" errors are retried; a wrong password still fails at once. The
+  app itself never waits. The step 18 checks in k8s/README.md now wait 15 seconds before
+  testing, with the reason written next to them. The rebuilt image was deployed and a
+  migrations Job passed with it (from the live k3s run, not verifiable in repo).
+- **Evidence:**
+  - Commit [`d9ce4b6`](https://github.com/ezekiel06/taskforge/commit/d9ce4b6)
+    ([PR #20](https://github.com/ezekiel06/taskforge/pull/20)) describes the live finding and
+    the fix, with tests in `tests/test_connect_retry.py`.
+  - From the live k3s run, not verifiable in repo: the "no response" then "accepting
+    connections" results, that 1 task was copied and checked, that the backup restore
+    fingerprint matched, that all step 18 checks passed, and that the rebuilt image's migrate
+    Job passed.
