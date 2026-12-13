@@ -41,7 +41,7 @@ SPEC.md  ->  agents build on a branch  ->  CI checks on the pull request  ->  Ze
 
 ### 1. Spec
 [SPEC.md](SPEC.md) is the source of truth: features, what is out of scope, the tech stack,
-security rules and a decisions log. It is versioned (currently v1.3), and Zeke approves each new
+security rules and a decisions log. It is versioned (currently v1.5), and Zeke approves each new
 version. If a request conflicts with the spec, agents stop and ask instead of guessing.
 
 ### 2. Agents
@@ -188,11 +188,40 @@ step-by-step guide, including updating, health checks and stopping safely, is in
   with a notice.
 - **SQLite on one disk**: only one copy of the app may run at a time (the k3s setup enforces this).
 
-## Planned for v2
+## Planned for v2 (not built yet)
 
-v2 is the second trip through the same pipeline:
+v2 is the second trip through the same pipeline. Everything in this section is approved in
+[SPEC.md](SPEC.md) (section 7) but **planned, not built**: the app described above is still v1.
 
-- **User accounts / logins.**
-- **CSRF protection**, required as part of adding logins.
+**Phase 1: Postgres** (detailed in SPEC.md section 7.1). Replace SQLite with
+[Postgres](https://www.postgresql.org/), a database that runs as its own server program, everywhere
+the app runs: locally (a Docker Compose file that starts the app and Postgres together), in CI,
+and on k3s. This phase changes storage only; the app's features and look stay the same. It plans:
+
+- Postgres 19, with every Postgres image pinned to an exact digest.
+- SQLAlchemy (a Python database library) for queries, and Alembic (a migrations tool) for
+  creating and changing tables. A migration is a small, numbered script that changes the
+  database's layout; the tool makes sure each one runs exactly once, in order. Migrations are a separate step run by hand before each deploy.
+- Two database users: one that can change tables (used only for migrations) and one for the app
+  that can only read and write data.
+- A one-time, verified copy of the existing k3s tasks into Postgres, and a documented manual
+  backup and restore command.
+- Database passwords kept out of git and out of images; Postgres not reachable from outside the
+  PC or the cluster.
+
+**Later phases:**
+
+- **Logins**, with **CSRF protection** added as part of them.
+- **Test and live copies** of the app, both deployed from one
+  [Helm](https://helm.sh/) chart (a reusable Kubernetes install package) with two values files
+  (one settings file per copy).
 
 Possible later upgrades named in the spec: cloud hosting and a request size limit.
+
+## Related projects
+
+- [agentic-python-template](https://github.com/ezekiel06/agentic-python-template): the reusable
+  template made from this project.
+- [homelab-monitoring](https://github.com/ezekiel06/homelab-monitoring): Prometheus (collects
+  metrics) and Grafana (dashboards for those metrics) on k3s, monitoring the cluster and this
+  app. It is a separate project, not part of taskforge v2 (SPEC.md section 8).
