@@ -27,6 +27,9 @@ spec:
       # creates the disk's folder open to any user, so this user can write there.
       securityContext:
         runAsNonRoot: true
+        # Only the system calls a normal container needs (the container runtime's default filter).
+        seccompProfile:
+          type: RuntimeDefault
         runAsUser: 999
         runAsGroup: 999
         fsGroup: 999

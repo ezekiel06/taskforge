@@ -231,7 +231,7 @@ def test_public_has_no_privileges_on_builtin_postgres_database(server):
     assert rows == (False, False, False)
 
 
-# ---------- create_db_users.statements: the new REVOKE ----------
+# ---------- create_db_users.statements: the built-in database REVOKEs ----------
 
 def rendered_statements(server, db_name: str) -> list[str]:
     from app.create_db_users import statements
@@ -243,40 +243,113 @@ def rendered_statements(server, db_name: str) -> list[str]:
         ]
 
 
-REVOKE_BUILTIN = "REVOKE ALL ON DATABASE postgres FROM PUBLIC"
+def revoke(db_name: str) -> str:
+    """The rendered REVOKE for one database; psycopg's sql.Identifier always double-quotes."""
+    return 'REVOKE ALL ON DATABASE "{}" FROM PUBLIC'.format(db_name.replace('"', '""'))
+
+
+def grant_connect(db_name: str) -> str:
+    return 'GRANT CONNECT ON DATABASE "{}" TO "mig_user", "app_user"'.format(db_name.replace('"', '""'))
+
+
+REVOKE_POSTGRES = revoke("postgres")
+REVOKE_TEMPLATE1 = revoke("template1")
+BUILTIN_REVOKES = (REVOKE_POSTGRES, REVOKE_TEMPLATE1)
+SCHEMA_REVOKE = "REVOKE ALL ON SCHEMA public FROM PUBLIC"
+
+
+def assert_builtin_revoke_in_place(rendered: list[str], db_name: str, builtin_revoke: str) -> None:
+    """Exactly one revoke of the built-in database, after the app database's CONNECT grant and
+    before the schema statements."""
+    assert rendered.count(builtin_revoke) == 1, rendered
+    own_grant = rendered.index(grant_connect(db_name))
+    assert own_grant < rendered.index(builtin_revoke) < rendered.index(SCHEMA_REVOKE)
+
+
+def test_builtin_databases_are_postgres_and_template1():
+    from app.create_db_users import BUILT_IN_DATABASES
+
+    # template0 is left out on purpose: it already refuses every connection (checked in
+    # test_builtin_databases.py).
+    assert BUILT_IN_DATABASES == ("postgres", "template1")
 
 
 def test_statements_revoke_builtin_database_once(server):
     rendered = rendered_statements(server, "taskforge")
-    assert rendered.count(REVOKE_BUILTIN) == 1
-    assert 'REVOKE ALL ON DATABASE "taskforge" FROM PUBLIC' in rendered
-    # The revoke comes after the app's own database is set up, before the schema grants.
-    own = rendered.index('GRANT CONNECT ON DATABASE "taskforge" TO "mig_user", "app_user"')
-    assert own < rendered.index(REVOKE_BUILTIN) < rendered.index("REVOKE ALL ON SCHEMA public FROM PUBLIC")
+    for builtin_revoke in BUILTIN_REVOKES:
+        assert_builtin_revoke_in_place(rendered, "taskforge", builtin_revoke)
+    assert rendered.count(revoke("taskforge")) == 1
+    # The app's own revoke comes before its grant, so the grant is never undone.
+    assert rendered.index(revoke("taskforge")) < rendered.index(grant_connect("taskforge"))
+    # Every database-level statement, in order: nothing more, nothing less.
+    db_level = [r for r in rendered if " ON DATABASE " in r]
+    assert db_level == [revoke("taskforge"), grant_connect("taskforge"), REVOKE_POSTGRES, REVOKE_TEMPLATE1]
+    # Names are always quoted, never pasted in bare.
+    assert not any("DATABASE postgres" in r or "DATABASE template1" in r for r in rendered)
 
 
 def test_statements_skip_builtin_revoke_when_app_database_is_postgres(server):
     """If the app's own database is "postgres", the CONNECT grant for that database must not be
-    undone: only the one revoke for the app's database (by its quoted name) remains."""
+    undone: only the one revoke for the app's database (before its grant) remains for it, and
+    template1 is still revoked."""
     rendered = rendered_statements(server, "postgres")
-    assert REVOKE_BUILTIN not in rendered
-    assert rendered.count('REVOKE ALL ON DATABASE "postgres" FROM PUBLIC') == 1
-    assert 'GRANT CONNECT ON DATABASE "postgres" TO "mig_user", "app_user"' in rendered
+    assert rendered.count(REVOKE_POSTGRES) == 1
+    assert rendered.index(REVOKE_POSTGRES) < rendered.index(grant_connect("postgres"))
+    assert_builtin_revoke_in_place(rendered, "postgres", REVOKE_TEMPLATE1)
+    db_level = [r for r in rendered if " ON DATABASE " in r]
+    assert db_level == [REVOKE_POSTGRES, grant_connect("postgres"), REVOKE_TEMPLATE1]
 
 
-@pytest.mark.parametrize("db_name", ["Postgres", "POSTGRES", "postgres ", " postgres", "postgres2"])
+def test_statements_skip_builtin_revoke_when_app_database_is_template1(server):
+    """Same for template1: only its own revoke (before the grant) remains; postgres is still revoked."""
+    rendered = rendered_statements(server, "template1")
+    assert rendered.count(REVOKE_TEMPLATE1) == 1
+    assert rendered.index(REVOKE_TEMPLATE1) < rendered.index(grant_connect("template1"))
+    assert_builtin_revoke_in_place(rendered, "template1", REVOKE_POSTGRES)
+    db_level = [r for r in rendered if " ON DATABASE " in r]
+    assert db_level == [REVOKE_TEMPLATE1, grant_connect("template1"), REVOKE_POSTGRES]
+
+
+LOOKALIKE_NAMES = [
+    "Postgres", "POSTGRES", "postgres ", " postgres", "postgres2",
+    "Template1", "TEMPLATE1", "template1 ", " template1", "template", "template0", "template10",
+]
+
+
+@pytest.mark.parametrize("db_name", LOOKALIKE_NAMES)
 def test_statements_keep_builtin_revoke_for_names_that_only_look_like_postgres(server, db_name):
-    """Only exactly "postgres" is the built-in database; Postgres names are case-sensitive
-    once quoted, so "Postgres" is a different database."""
-    assert REVOKE_BUILTIN in rendered_statements(server, db_name)
+    """Only exactly "postgres" / "template1" are the built-in databases; Postgres names are
+    case-sensitive once quoted, so "Postgres" is a different database."""
+    rendered = rendered_statements(server, db_name)
+    for builtin_revoke in BUILTIN_REVOKES:
+        assert_builtin_revoke_in_place(rendered, db_name, builtin_revoke)
+    assert rendered.count(revoke(db_name)) == 1
 
 
-def test_statements_quote_hostile_database_name(server):
-    evil = 'x"; DROP DATABASE postgres; --'
+HOSTILE_NAMES = [
+    'x"; DROP DATABASE postgres; --',
+    'template1" FROM PUBLIC; DROP DATABASE taskforge; --',
+    "postgres'; DROP DATABASE template1; --",
+    '<script>alert("template1")</script>',
+]
+
+
+@pytest.mark.parametrize("evil", HOSTILE_NAMES)
+def test_statements_quote_hostile_database_name(server, evil):
     rendered = rendered_statements(server, evil)
-    assert 'REVOKE ALL ON DATABASE "x""; DROP DATABASE postgres; --" FROM PUBLIC' in rendered
+    assert rendered.count(revoke(evil)) == 1
+    assert rendered.count(grant_connect(evil)) == 1
     assert not any(r.startswith("DROP") for r in rendered)
-    assert rendered.count(REVOKE_BUILTIN) == 1
+    for builtin_revoke in BUILTIN_REVOKES:
+        assert_builtin_revoke_in_place(rendered, evil, builtin_revoke)
+
+
+def test_statements_quote_hostile_name_exact_form(server):
+    # The literal expected text, not built by the revoke() helper, so a helper bug can't hide one.
+    rendered = rendered_statements(server, 'x"; DROP DATABASE postgres; --')
+    assert 'REVOKE ALL ON DATABASE "x""; DROP DATABASE postgres; --" FROM PUBLIC' in rendered
+    assert 'REVOKE ALL ON DATABASE "postgres" FROM PUBLIC' in rendered
+    assert 'REVOKE ALL ON DATABASE "template1" FROM PUBLIC' in rendered
 
 
 def test_statements_hold_no_plain_password(server):

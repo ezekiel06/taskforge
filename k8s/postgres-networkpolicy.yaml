@@ -1,0 +1,29 @@
+# Who may reach Postgres over the network (SPEC.md 9, decision 2026-12-13): only the app's pods
+# (app=taskforge) and the one-off Jobs' pods (app=taskforge-job), in this namespace, on port 5432.
+# Every other pod in the cluster is blocked, including pods in other namespaces such as monitoring.
+# k3s enforces NetworkPolicies itself (its built-in network policy controller).
+# Not affected: "kubectl exec" into the Postgres pod (backups, step 14) and its own readiness
+# check, which don't come in over the pod network.
+# Limits: k3s always lets the node itself in (programs in WSL Ubuntu, hostNetwork pods), and the
+# rule trusts pod labels; the database password still protects Postgres in both cases.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: taskforge-db-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: taskforge-db
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # A podSelector with no namespaceSelector means: pods in this namespace only.
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: ["taskforge", "taskforge-job"]
+      ports:
+        - protocol: TCP
+          port: 5432

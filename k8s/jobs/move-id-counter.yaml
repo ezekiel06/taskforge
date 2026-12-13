@@ -23,6 +23,9 @@ spec:
       # Same ordinary user the Dockerfile creates (uid/gid 10001), never root.
       securityContext:
         runAsNonRoot: true
+        # Only the system calls a normal container needs (the container runtime's default filter).
+        seccompProfile:
+          type: RuntimeDefault
         runAsUser: 10001
         runAsGroup: 10001
       containers:
