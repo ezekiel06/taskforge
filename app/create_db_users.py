@@ -23,6 +23,7 @@ never see them in plain text. Nothing is printed except a final summary without 
 import getpass
 import os
 import sys
+from typing import NoReturn
 
 import psycopg
 from psycopg import sql
@@ -30,15 +31,30 @@ from psycopg import sql
 from app import settings
 
 
-def _require(name: str, secret: bool = False) -> str:
+def _missing(name: str) -> NoReturn:
+    sys.exit(f"create_db_users: {name} is not set.")
+
+
+def _require_plain(name: str) -> str:
+    """A setting that is not secret (host, port, names): trimmed; never asked for."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        _missing(name)
+    return value
+
+
+def _require_secret(name: str) -> str:
+    """A password: kept exactly as given (not trimmed). If unset, asked for at the keyboard
+    (not shown) when one is attached. Kept apart from _require_plain so nothing that returns
+    a password ever feeds the printed summary."""
     value = os.environ.get(name, "")
     if value.strip():
-        return value if secret else value.strip()
-    if secret and sys.stdin.isatty():
+        return value
+    if sys.stdin.isatty():
         value = getpass.getpass(f"{name}: ")
         if value:
             return value
-    sys.exit(f"create_db_users: {name} is not set.")
+    _missing(name)
 
 
 def statements(conn: psycopg.Connection, db_name: str, migrator: str, migrator_pw: str, app: str, app_pw: str):
@@ -69,13 +85,13 @@ def statements(conn: psycopg.Connection, db_name: str, migrator: str, migrator_p
 
 
 def main() -> None:
-    host, port, db_name = (_require(n) for n in settings.LOCATION_VARS)
-    superuser = _require("POSTGRES_USER")
-    super_pw = _require("POSTGRES_PASSWORD", secret=True)
-    migrator = _require("DB_MIGRATION_USER")
-    migrator_pw = _require("DB_MIGRATION_PASSWORD", secret=True)
-    app = _require("DB_APP_USER")
-    app_pw = _require("DB_APP_PASSWORD", secret=True)
+    host, port, db_name = (_require_plain(n) for n in settings.LOCATION_VARS)
+    superuser = _require_plain("POSTGRES_USER")
+    super_pw = _require_secret("POSTGRES_PASSWORD")
+    migrator = _require_plain("DB_MIGRATION_USER")
+    migrator_pw = _require_secret("DB_MIGRATION_PASSWORD")
+    app = _require_plain("DB_APP_USER")
+    app_pw = _require_secret("DB_APP_PASSWORD")
     try:
         port_number = settings.parse_port(port)
     except settings.SettingsError as exc:
