@@ -262,6 +262,23 @@ def test_postgres_service_is_cluster_only(db_service, db):
 # ---------- one-off Jobs ----------
 
 @pytest.mark.parametrize("name", JOB_FILES)
+def test_job_waits_up_to_60_seconds_for_its_first_connection(name):
+    # A brand-new Job pod is blocked by the NetworkPolicy until k3s has added it.
+    assert env_of(job(name))["DB_CONNECT_WAIT_SECONDS"] == "60"
+
+
+def test_only_jobs_wait_for_the_database(deployment, db):
+    # The app exits at startup if the database can't be reached (SPEC 7.1 req 3); k3s restarts it.
+    assert "DB_CONNECT_WAIT_SECONDS" not in env_of(deployment)
+    assert "DB_CONNECT_WAIT_SECONDS" not in env_of(db)
+
+
+def test_readme_explains_job_retry_lines(readme):
+    assert "Trying again in 3s (gives up after 60s)." in readme
+    assert "waits up to 60 seconds" in readme
+
+
+@pytest.mark.parametrize("name", JOB_FILES)
 def test_job_removes_itself_and_never_retries(name):
     obj = job(name)
     assert obj["kind"] == "Job"
@@ -519,6 +536,9 @@ def test_readme_hardening_steps(readme):
     for run in runs:
         # Throwaway: removed afterwards, never restarted, pinned image, nothing exposed.
         assert "--rm -i --restart=Never" in run
+        # A new pod is blocked by the NetworkPolicy for its first few seconds whatever its labels,
+        # so each check waits before trying (otherwise check 2 could wrongly say "no response").
+        assert re.search(r'-- sh -c "sleep 15; pg_isready -h taskforge-db(\.default)? -p 5432 -t 5"$', run), run
         assert f"--image={conftest.POSTGRES_IMAGE} " in run
         assert "--port" not in run and "--expose" not in run
         # A test pod labeled app=taskforge would be picked up by the app's Service.

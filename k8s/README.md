@@ -36,6 +36,14 @@ Press Enter.
 Deleting `taskforge-pgdata` erases every task in Postgres; deleting `taskforge-data` erases the old
 SQLite file. Never run `kubectl delete -f` on this folder.
 
+**A job's first lines may say it can't reach the database yet**, for example
+`alembic: attempt 1: Could not connect to database 'taskforge' ... Trying again in 3s (gives up after 60s).`
+That is normal: for its first few seconds a new pod is blocked by the network rule
+(`postgres-networkpolicy.yaml`) until k3s has added it. Each job waits up to 60 seconds for its
+first connection. Only if the last line still says it could not connect (without `Trying again`),
+or says `FAILED`, did the job really fail. A wrong password or other login problem is never
+retried: it fails at once.
+
 **If a job's output never appears** (`logs` gives up after 2 minutes), run this, with the job's
 name from that step (for example `migrate`), and send the output to Claude:
 
@@ -431,24 +439,30 @@ and send the output to Claude.
 
 Each command below starts a throwaway test pod (`np-test`) that tries to reach Postgres, prints
 the answer, and deletes itself. It may also print `If you don't see a command prompt, try pressing
-enter.`; you don't need to press anything, just wait for the result. If a check is interrupted
+enter.`; you don't need to press anything, just wait for the result.
+
+Each test pod first waits 15 seconds (`sleep 15`) before it tries. For its first few seconds a
+brand-new pod is blocked by the network rule whatever its labels, until k3s's network policy
+controller has added it; without the wait, check 2 could say `no response` even though the rule
+lets it in. So expect each check to take 15 to 20 seconds. If a check is interrupted
 (Ctrl+C or a closed window) and the next one says `AlreadyExists`, remove the leftover test pod
 with `sudo k3s kubectl delete pod np-test` (add `-n monitoring` for check 3), press Enter, and repeat.
 
 **1. A pod without taskforge's labels is blocked:**
 
-    sudo k3s kubectl run np-test --rm -i --restart=Never --image=postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e -- pg_isready -h taskforge-db -p 5432 -t 5
+    sudo k3s kubectl run np-test --rm -i --restart=Never --image=postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e -- sh -c "sleep 15; pg_isready -h taskforge-db -p 5432 -t 5"
 
-Press Enter. Within about 5 seconds expect `taskforge-db:5432 - no response`, then
+Press Enter. After about 20 seconds expect `taskforge-db:5432 - no response`, then
 `pod "np-test" deleted` (a line saying `terminated (Error)` is expected too: "no response" counts
 as an error). If it says `accepting connections`, the rule is not working (k3s may have been
 installed with network policies turned off): send it to Claude.
 
 **2. A pod with the Jobs' label gets through** (this proves Postgres itself is up):
 
-    sudo k3s kubectl run np-test --rm -i --restart=Never --labels=app=taskforge-job --image=postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e -- pg_isready -h taskforge-db -p 5432 -t 5
+    sudo k3s kubectl run np-test --rm -i --restart=Never --labels=app=taskforge-job --image=postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e -- sh -c "sleep 15; pg_isready -h taskforge-db -p 5432 -t 5"
 
-Press Enter. Expect `taskforge-db:5432 - accepting connections`, then `pod "np-test" deleted`.
+Press Enter. After about 15 seconds expect `taskforge-db:5432 - accepting connections`, then
+`pod "np-test" deleted`.
 
 **3. Pods in other namespaces are blocked, even with that label.** First check whether the
 monitoring namespace exists:
@@ -457,9 +471,9 @@ monitoring namespace exists:
 
 Press Enter. If it says `NotFound`, skip to check 4. Otherwise:
 
-    sudo k3s kubectl run np-test -n monitoring --rm -i --restart=Never --labels=app=taskforge-job --image=postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e -- pg_isready -h taskforge-db.default -p 5432 -t 5
+    sudo k3s kubectl run np-test -n monitoring --rm -i --restart=Never --labels=app=taskforge-job --image=postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e -- sh -c "sleep 15; pg_isready -h taskforge-db.default -p 5432 -t 5"
 
-Press Enter. Expect `taskforge-db.default:5432 - no response`, then `pod "np-test" deleted`.
+Press Enter. After about 20 seconds expect `taskforge-db.default:5432 - no response`, then `pod "np-test" deleted`.
 If it prints anything else (for example a line with `forbidden`), send it to Claude.
 
 **4. Neither user can open `template1`:**

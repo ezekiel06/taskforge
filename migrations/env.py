@@ -51,11 +51,15 @@ def run_offline() -> None:
 def run_online() -> None:
     try:
         db_settings = settings.load("migration")
+        wait_s = settings.connect_wait_seconds()
     except settings.SettingsError as exc:
         sys.exit(f"alembic: {exc}")
-    connectable = create_engine(db_settings.url(), echo=False, hide_parameters=True, poolclass=NullPool)
+    connectable = create_engine(
+        db_settings.url(), echo=False, hide_parameters=True, poolclass=NullPool,
+        connect_args=settings.connect_args(wait_s),
+    )
     try:
-        connection = connectable.connect()
+        connection = settings.connect_with_retry(connectable.connect, db_settings, "alembic", wait_s)
     except Exception as exc:  # noqa: BLE001 - driver, DNS or bad host name: all mean "can't connect"
         sys.exit(f"alembic: {settings.connection_failure(db_settings, exc)}")
     with connection:
