@@ -1,0 +1,60 @@
+# One-off, after move-id-counter: check the copy (SPEC.md 7.1, req 13). Task counts match,
+# every task matches the old SQLite file, and adding a task works (the test task is taken
+# back). Runs as the app user. Run it before the app starts again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: taskforge-verify-copy
+  labels:
+    app: taskforge-job
+spec:
+  # Removed automatically 10 minutes after it finishes (pod and logs too), so read its
+  # output straight away (k8s/README.md). Never retried: a failure needs a person to look.
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: taskforge-job
+        job: verify-copy
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # Same ordinary user the Dockerfile creates (uid/gid 10001), never root.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: verify-copy
+          image: taskforge:v2
+          imagePullPolicy: Never
+          command: ["python", "-m", "scripts.copy_tasks", "verify", "/data/taskforge.db"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: DB_HOST
+              value: taskforge-db
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              value: taskforge
+            - name: DB_APP_USER
+              value: taskforge_app
+            - name: DB_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: taskforge-db-app
+                  key: password
+          # The old SQLite disk, read-only: the file is never changed.
+          volumeMounts:
+            - name: old-sqlite-disk
+              mountPath: /data
+              readOnly: true
+      volumes:
+        - name: old-sqlite-disk
+          persistentVolumeClaim:
+            claimName: taskforge-data
+            readOnly: true

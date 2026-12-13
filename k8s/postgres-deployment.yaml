@@ -1,0 +1,75 @@
+# Postgres 19 for taskforge on k3s (SPEC.md 7.1, req 6 and 8).
+# The superuser password comes from the Secret taskforge-db-superuser, which Zeke creates by
+# hand (k8s/README.md); it is never in git. Postgres reads it as a file (POSTGRES_PASSWORD_FILE).
+# This is the only long-running pod that gets the superuser Secret.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: taskforge-db
+  labels:
+    app: taskforge-db
+spec:
+  replicas: 1
+  # Two Postgres servers must never use the same data folder: stop the old one first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: taskforge-db
+  template:
+    metadata:
+      labels:
+        app: taskforge-db
+    spec:
+      # Postgres needs no access to the Kubernetes API.
+      automountServiceAccountToken: false
+      # The image's own "postgres" user (uid/gid 999), never root. k3s's default storage
+      # creates the disk's folder open to any user, so this user can write there.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+      containers:
+        - name: postgres
+          # Same image and digest as compose.yaml, CI and tests/conftest.py.
+          image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: taskforge
+            - name: POSTGRES_PASSWORD_FILE
+              value: /run/secrets/postgres/password
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # "Ready" only once the real server answers on the network (not the image's
+          # temporary first-time setup server). pg_isready sends no password.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres", "-d", "taskforge"]
+            periodSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            # Postgres 18+ images keep their data under /var/lib/postgresql/<version>/.
+            - name: pgdata
+              mountPath: /var/lib/postgresql
+            - name: superuser-password
+              mountPath: /run/secrets/postgres
+              readOnly: true
+      volumes:
+        - name: pgdata
+          persistentVolumeClaim:
+            claimName: taskforge-pgdata
+        - name: superuser-password
+          secret:
+            secretName: taskforge-db-superuser
+            items:
+              - key: password
+                path: password
+            # Readable by the postgres group only (fsGroup above), nobody else.
+            defaultMode: 0440

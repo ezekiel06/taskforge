@@ -1,0 +1,50 @@
+# One-off, after copy-tasks: move Postgres's ID counter past the highest copied task id, so
+# new tasks still save (SPEC.md 7.1, req 13). Runs as the migration user, because the app user
+# may not change the counter. Safe to run again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: taskforge-move-id-counter
+  labels:
+    app: taskforge-job
+spec:
+  # Removed automatically 10 minutes after it finishes (pod and logs too), so read its
+  # output straight away (k8s/README.md). Never retried: a failure needs a person to look.
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: taskforge-job
+        job: move-id-counter
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # Same ordinary user the Dockerfile creates (uid/gid 10001), never root.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: move-id-counter
+          image: taskforge:v2
+          imagePullPolicy: Never
+          command: ["python", "-m", "scripts.copy_tasks", "move-id-counter"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: DB_HOST
+              value: taskforge-db
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_NAME
+              value: taskforge
+            - name: DB_MIGRATION_USER
+              value: taskforge_migrator
+            - name: DB_MIGRATION_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: taskforge-db-migration
+                  key: password

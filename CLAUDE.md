@@ -24,11 +24,14 @@ Read SPEC.md first. It is the source of truth. If a request conflicts with SPEC.
 - Say what was verified (tests run, scans run) and what was not.
 
 ## Stack
-Python, FastAPI, Jinja2 templates + small JavaScript (delete popup, drag-and-drop), Postgres 19 (via SQLAlchemy, tables by Alembic), Docker Compose locally, then k3s. k3s still runs the v1 SQLite setup until SPEC 7.1 phase 1B: do not rebuild or redeploy k3s from current code before then (the image needs Postgres settings k3s lacks; it would crash-loop).
+Python, FastAPI, Jinja2 templates + small JavaScript (delete popup, drag-and-drop), Postgres 19 (via SQLAlchemy, tables by Alembic), Docker Compose locally, then k3s. k3s still runs the v1 SQLite setup until Zeke has done Part A of `k8s/README.md` (the one-time move to Postgres); a k3s deploy from current code only ever happens through those steps.
 
 ## Database (Postgres, SPEC 7.1)
 - Settings come only from env vars: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_APP_USER`/`DB_APP_PASSWORD` (app), `DB_MIGRATION_USER`/`DB_MIGRATION_PASSWORD` (Alembic). Read in `app/settings.py`; no defaults.
 - Local: `docker compose up -d db`, then once `docker compose run --rm create-users`, then `docker compose run --rm migrate`, then `docker compose up -d --build app`. Zeke's `.env` supplies the values; agents never read or write it.
 - Table changes only through a new Alembic migration in `migrations/versions/`, run as the migration user. The app never runs migrations and must never use the superuser.
 - `pytest` needs Docker running: `tests/conftest.py` starts a throwaway Postgres (random passwords, 127.0.0.1, random port). Never point tests at the Compose database.
-- The Postgres image digest is the same in `compose.yaml`, `.github/workflows/ci.yml` and `tests/conftest.py`; change all three together.
+- The Postgres image digest is the same in `compose.yaml`, `.github/workflows/ci.yml`, `tests/conftest.py`, `k8s/postgres-deployment.yaml` and the restore-test command in `k8s/README.md`; change them all together (tests check this).
+- k3s: Postgres is `k8s/postgres-*.yaml` (Service `taskforge-db`, ClusterIP only; disk `taskforge-pgdata`). Passwords are three Secrets Zeke creates by hand: `taskforge-db-superuser` (Postgres pod only, as a file), `taskforge-db-migration`, `taskforge-db-app` (the only one the app gets). One-off Jobs in `k8s/jobs/` (create-users, migrate, copy-tasks, move-id-counter, verify-copy) are started with `kubectl create -f`, delete themselves 10 minutes after finishing, and are kept out of `k8s/` so `apply -f .` never runs them.
+- `scripts/copy_tasks.py` is the only code that reads SQLite (one-time k3s copy, SPEC 7.1 req 13). `k8s/pvc.yaml` (`taskforge-data`) is the old SQLite disk: never delete it; Zeke does, by hand.
+- After any `pg_restore`, run the migrate step: a restore re-creates `alembic_version` and default privileges give the app user write access to it again; `migrations/env.py` takes it back.

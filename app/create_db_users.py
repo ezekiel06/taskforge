@@ -15,7 +15,8 @@ What each user gets:
 - migration user: may create tables in the "public" schema, so it owns them. Used only by Alembic.
 - app user: SELECT, INSERT, UPDATE, DELETE on the tables the migration user creates (now and
   later, via ALTER DEFAULT PRIVILEGES) and USAGE on their ID counters. Not CREATE on the schema,
-  not TRUNCATE, not ownership.
+  not TRUNCATE, not ownership. Neither user may connect to the server's built-in "postgres"
+  database.
 
 Passwords are hashed here (SCRAM-SHA-256) before they are sent, so the server and its logs
 never see them in plain text. Nothing is printed except a final summary without passwords.
@@ -72,6 +73,14 @@ def statements(conn: psycopg.Connection, db_name: str, migrator: str, migrator_p
         # Only these two users (and the superuser) may connect; nobody may make temporary tables.
         sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(db),
         sql.SQL("GRANT CONNECT ON DATABASE {} TO {}, {}").format(db, mig, app_id),
+        # Every Postgres server also has a built-in "postgres" database that anyone may connect
+        # to by default; take that away too. The superuser still can (superusers skip this check).
+        # Skipped when the app's own database is the one called "postgres".
+        *(
+            [sql.SQL("REVOKE ALL ON DATABASE postgres FROM PUBLIC")]
+            if db_name != "postgres"
+            else []
+        ),
         sql.SQL("REVOKE ALL ON SCHEMA public FROM PUBLIC"),
         sql.SQL("GRANT USAGE, CREATE ON SCHEMA public TO {}").format(mig),
         sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(app_id),
