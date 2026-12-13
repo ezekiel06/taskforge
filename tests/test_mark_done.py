@@ -1,10 +1,9 @@
 """Tests for the "mark done / not done" feature (SPEC.md section 1: mark a task done / not done,
 done tasks move to a separate "Completed" list; tasks survive a restart).
 
-Every test runs against its own temporary database (see tests/conftest.py).
+Every test starts with an empty tasks table in the throwaway Postgres (see tests/conftest.py).
 """
 import re
-import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -212,15 +211,11 @@ def test_max_id_nonexistent_is_404(client, action):
 
 
 @pytest.mark.parametrize("action", ["done", "not-done"])
-def test_task_removed_via_sql_then_marked(client, action):
+def test_task_removed_via_sql_then_marked(client, action, postgres):
     gone = add(client, "to be removed")
     keep = add(client, "stays")
-    conn = sqlite3.connect(db.db_path())
-    try:
-        with conn:
-            conn.execute("DELETE FROM tasks WHERE id = ?", (gone,))
-    finally:
-        conn.close()
+    with postgres.connect("app") as conn:
+        conn.execute("DELETE FROM tasks WHERE id = %s", (gone,))
     before = state()
     r = client.post(f"/tasks/{gone}/{action}", follow_redirects=False)
     assert r.status_code == 404
@@ -378,61 +373,6 @@ def test_closing_tags_in_text_cannot_break_out_of_list(client):
     assert "&lt;/s&gt;&lt;/li&gt;&lt;/ul&gt;" in completed_section(page)
 
 
-# ---------- migration from old schema ----------
-
-def test_migration_adds_done_column(tmp_path, monkeypatch):
-    old = tmp_path / "old.db"
-    conn = sqlite3.connect(old)
-    try:
-        with conn:
-            conn.execute(
-                """CREATE TABLE tasks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    text TEXT NOT NULL,
-                    notes TEXT NOT NULL DEFAULT ''
-                )"""
-            )
-            conn.execute("INSERT INTO tasks (text, notes) VALUES (?, ?)", ("legacy task", "old notes"))
-    finally:
-        conn.close()
-    monkeypatch.setenv("DATABASE_PATH", str(old))
-
-    db.init_db()
-    db.init_db()  # running again must not fail (column added only once)
-
-    conn = sqlite3.connect(old)
-    try:
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(tasks)")]
-        rows = conn.execute("SELECT id, text, notes, done FROM tasks").fetchall()
-    finally:
-        conn.close()
-    assert cols.count("done") == 1
-    assert rows == [(1, "legacy task", "old notes", 0)]
-    assert db.list_tasks() == [{"id": 1, "text": "legacy task", "notes": "old notes", "done": False}]
-
-    with TestClient(app) as c:
-        page = c.get("/").text
-        assert "legacy task" in open_section(page)
-        assert completed_section(page) == ""
-        assert_redirect(c.post("/tasks/1/done", follow_redirects=False))
-        assert "legacy task" in completed_section(c.get("/").text)
-
-
-def test_migration_via_app_startup(tmp_path, monkeypatch):
-    old = tmp_path / "old2.db"
-    conn = sqlite3.connect(old)
-    try:
-        with conn:
-            conn.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '')")
-            conn.execute("INSERT INTO tasks (text, notes) VALUES ('from before', '')")
-    finally:
-        conn.close()
-    monkeypatch.setenv("DATABASE_PATH", str(old))
-    with TestClient(app) as c:  # startup runs init_db
-        assert "from before" in open_section(c.get("/").text)
-    assert db.list_tasks()[0]["done"] is False
-
-
 # ---------- persistence ----------
 
 def test_done_state_persists_across_restart():
@@ -453,16 +393,13 @@ def test_done_state_persists_across_restart():
     assert len(db.list_tasks()) == 2
 
 
-def test_done_written_to_db_file(tmp_path):
+def test_done_written_to_database(postgres):
     with TestClient(app) as c:
         tid = add(c, "on disk")
         done(c, tid)
-    conn = sqlite3.connect(tmp_path / "test.db")
-    try:
+    with postgres.connect("migration") as conn:
         rows = conn.execute("SELECT text, done FROM tasks").fetchall()
-    finally:
-        conn.close()
-    assert rows == [("on disk", 1)]
+    assert rows == [("on disk", True)]
 
 
 # ---------- no JavaScript for mark done ----------

@@ -26,6 +26,17 @@ jobs:
       - run: pip install -r requirements-dev.txt
       # Headless Chromium plus the Linux libraries it needs, for tests/test_browser.py.
       - run: python -m playwright install --with-deps chromium
+      # Random database passwords for this run only (SPEC.md 7.1): hidden from the logs
+      # (::add-mask::) before first use, never written to the repo, never printed.
+      - name: Make random database passwords
+        run: |
+          for name in TEST_POSTGRES_PASSWORD TEST_DB_MIGRATION_PASSWORD TEST_DB_APP_PASSWORD; do
+            value="$(openssl rand -hex 24)"
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+      # pytest starts its own throwaway Postgres container (tests/conftest.py) after the
+      # passwords above exist, and uses them. It never touches any other database.
       - run: pytest
 
   # Checks requirements.txt and requirements-dev.txt (and everything they pull
@@ -61,18 +72,82 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Builds the Docker image, starts it with a data volume, and checks that
-  # /health answers. Keep the job name "docker-build": it is a required check
-  # in the GitHub ruleset.
+  # Builds the Docker image, checks the built image holds no database credentials, starts it
+  # against its own throwaway Postgres, and checks that /health answers. Keep the job name
+  # "docker-build": it is a required check in the GitHub ruleset.
   docker-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Same image and digest as compose.yaml and tests/conftest.py.
+      POSTGRES_IMAGE: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+      DB_NAME: taskforge
+      DB_MIGRATION_USER: taskforge_migrator
+      DB_APP_USER: taskforge_app
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false   # the build needs no git access; don't leave a token on disk
+      # Random database passwords for this run only (SPEC.md 7.1): hidden from the logs
+      # (::add-mask::) before first use, never written to the repo, never printed.
+      - name: Make random database passwords
+        run: |
+          for name in TEST_POSTGRES_PASSWORD TEST_DB_MIGRATION_PASSWORD TEST_DB_APP_PASSWORD; do
+            value="$(openssl rand -hex 24)"
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
       - run: docker build -t taskforge:ci .
-      - run: docker run -d --name taskforge -p 127.0.0.1:8000:8000 -v taskforge-data:/data taskforge:ci
+      # The image must not contain any credential: no password-like setting in its
+      # configuration, and none of this run's passwords in its settings or layer history.
+      - name: Check the built image for credentials
+        run: |
+          docker image inspect taskforge:ci > image.json
+          docker history --no-trunc --format '{{.CreatedBy}}' taskforge:ci > history.txt
+          if grep -Ei 'PASSWORD|DB_(HOST|PORT|NAME|APP|MIGRATION)|postgres(ql)?(\+psycopg)?://' image.json history.txt; then
+            echo "image settings or history mention database credentials"; exit 1
+          fi
+          for value in "$TEST_POSTGRES_PASSWORD" "$TEST_DB_MIGRATION_PASSWORD" "$TEST_DB_APP_PASSWORD"; do
+            if grep -qF "$value" image.json history.txt; then echo "a password is in the image"; exit 1; fi
+          done
+          echo "no credentials found in image settings or history"
+      - run: docker network create taskforge-ci
+      # Throwaway Postgres, reachable only on the job's private Docker network (no published port).
+      - name: Start throwaway Postgres
+        env:
+          POSTGRES_PASSWORD: ${{ env.TEST_POSTGRES_PASSWORD }}
+        run: |
+          docker run -d --name db --network taskforge-ci \
+            -e POSTGRES_PASSWORD -e POSTGRES_DB="$DB_NAME" "$POSTGRES_IMAGE"
+          # A network login only works once first-time setup is finished.
+          for i in $(seq 60); do
+            if docker exec db pg_isready -q -h 127.0.0.1 -U postgres -d "$DB_NAME"; then exit 0; fi
+            sleep 1
+          done
+          echo "Postgres did not start"; docker logs db; exit 1
+      # Same command used everywhere else to create the two database users.
+      - name: Create the database users
+        env:
+          POSTGRES_PASSWORD: ${{ env.TEST_POSTGRES_PASSWORD }}
+          DB_MIGRATION_PASSWORD: ${{ env.TEST_DB_MIGRATION_PASSWORD }}
+          DB_APP_PASSWORD: ${{ env.TEST_DB_APP_PASSWORD }}
+        run: |
+          docker run --rm --network taskforge-ci -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD \
+            -e DB_MIGRATION_USER -e DB_MIGRATION_PASSWORD -e DB_APP_USER -e DB_APP_PASSWORD \
+            taskforge:ci python -m app.create_db_users
+      - name: Run the migrations from the image
+        env:
+          DB_MIGRATION_PASSWORD: ${{ env.TEST_DB_MIGRATION_PASSWORD }}
+        run: |
+          docker run --rm --network taskforge-ci -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME \
+            -e DB_MIGRATION_USER -e DB_MIGRATION_PASSWORD taskforge:ci alembic upgrade head
+      - name: Start the app as the app user
+        env:
+          DB_APP_PASSWORD: ${{ env.TEST_DB_APP_PASSWORD }}
+        run: |
+          docker run -d --name taskforge --network taskforge-ci -p 127.0.0.1:8000:8000 \
+            -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME -e DB_APP_USER -e DB_APP_PASSWORD taskforge:ci
       # Wait up to 30 seconds for the app to start, then require {"status":"ok"}.
       - run: |
           for i in $(seq 30); do

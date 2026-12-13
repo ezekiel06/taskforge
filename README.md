@@ -24,12 +24,14 @@ The written spec is [SPEC.md](SPEC.md). The rules every agent follows are in [CL
 - **Delete** a task, after a browser popup asks "Are you sure?".
 - **Reorder** open tasks by dragging and dropping them; the order is saved.
 - **Everything on one page**, with an "All tasks are done." message once every task is completed.
-- **Tasks are saved** in a database file, so they survive a restart.
+- **Tasks are saved** in a Postgres database, so they survive a restart.
 - A `/health` address that answers `{"status":"ok"}`, used by the automated Docker check.
 
 Built with Python, [FastAPI](https://fastapi.tiangolo.com/) (a web framework that also checks
 incoming data), Jinja2 templates (the server builds each HTML page), a small amount of
-JavaScript (the delete popup and drag-and-drop), and SQLite (a database stored in one file).
+JavaScript (the delete popup and drag-and-drop), and [Postgres](https://www.postgresql.org/) (a database
+that runs as its own server program), reached through SQLAlchemy (a Python database library), with
+the tables created by Alembic migrations (see below).
 
 ---
 
@@ -81,10 +83,10 @@ are required checks: a pull request cannot be merged until they pass.
 
 | Check | What it proves |
 |---|---|
-| `tests` | The full `pytest` suite passes, including real-browser tests in headless Chromium (a browser with no visible window). |
+| `tests` | The full `pytest` suite passes against a throwaway Postgres, including real-browser tests in headless Chromium (a browser with no visible window). |
 | `pip-audit` | No library the app or its tests use has a known security vulnerability. |
 | `gitleaks` | gitleaks finds no known kind of secret (password, key, token) in the commits it checks. |
-| `docker-build` | The Docker image builds, starts, and answers `/health` with `{"status":"ok"}`. |
+| `docker-build` | The Docker image builds, holds no database credentials, starts against its own throwaway Postgres, and answers `/health` with `{"status":"ok"}`. |
 
 A separate **workflow** (a set of automatic GitHub jobs), [`weekly-audit.yml`](.github/workflows/weekly-audit.yml), re-runs the
 `pip-audit` scan every Monday, because new vulnerabilities get published for libraries even when
@@ -128,43 +130,67 @@ and pull requests where the repo shows it.
 
 ---
 
-## Run it locally (Windows Command Prompt)
+## Run it locally with Docker Compose
 
-Tested on Python 3.14 (the version CI uses). The first two lines create and switch on a
-**virtual environment** (a private folder of libraries just for this project).
+**Docker Compose** starts the app and its Postgres database together from one file,
+[`compose.yaml`](compose.yaml). With Docker Desktop running, in Command Prompt in the project folder:
 
-    py -3.14 -m venv .venv
-    .venv\Scripts\activate.bat
-    pip install -r requirements-dev.txt
-    python -m playwright install chromium
-    uvicorn app.main:app --reload
+1. **Settings file (once).** Copy `.env.example` to `.env` and replace every value; pick a different
+   strong password for each of the three logins. `.env` is never committed (it is in `.gitignore`).
 
-Then open http://127.0.0.1:8000. Tasks are saved in `taskforge.db` in the folder you start it
-from (the project folder, following the steps above; change this with the `DATABASE_PATH` environment variable).
+       copy .env.example .env
+       notepad .env
 
-To turn on the local secret scan before each commit (one time):
+2. **Start Postgres, create the two database users (once), create the tables, start the app:**
+
+       docker compose up -d db
+       docker compose run --rm create-users
+       docker compose run --rm migrate
+       docker compose up -d --build app
+
+Then open http://127.0.0.1:8000. Tasks live in the `pgdata` Docker volume, so they survive
+restarts and rebuilt images (`docker compose down -v` would delete them). Stop everything with
+`docker compose down`.
+
+What the steps mean:
+- **Two database users** (SPEC.md 7.1): the *migration user* owns the tables and is used only to
+  create or change them; the *app user* is what the running app logs in as and can only read and
+  write tasks. The Postgres *superuser* (all-powerful admin login) is used only by Postgres itself
+  and by `create-users`.
+- **Migrations** are small numbered scripts in [`migrations/versions/`](migrations/versions/) that
+  create or change tables. [Alembic](https://alembic.sqlalchemy.org/) records which have run, so
+  `migrate` is safe to run again. The app never runs them itself: after pulling a change that adds
+  a migration, run `docker compose run --rm migrate` before restarting the app.
+- **Postgres is not reachable from the PC**: it publishes no port; only the containers in
+  `compose.yaml` talk to it. The app itself listens on `127.0.0.1` only.
+- If a database setting is missing or Postgres can't be reached, the app stops at startup with a
+  message saying which (it never shows a password).
+
+To turn on the local secret scan before each commit (one time, in the project's virtual environment):
 
     pre-commit install
 
 ## Test
 
+Tests need Python 3.14 and **Docker Desktop running**: `pytest` starts its own throwaway Postgres
+container (on a random local port, with random passwords), sets it up with the same commands as
+above, and removes it at the end. It never touches the Compose database.
+
+    py -3.14 -m venv .venv
+    .venv\Scripts\activate.bat
+    pip install -r requirements-dev.txt
+    python -m playwright install chromium
     pytest
 
 This runs every test, including browser tests in headless Chromium (that is why
 `playwright install chromium` is in the setup above).
 
-## Run in Docker
-
-**Docker** bundles the app and everything it needs into an **image**, so it runs the same anywhere.
-With Docker Desktop running:
-
-    docker build -t taskforge .
-    docker run -d --name taskforge -p 127.0.0.1:8000:8000 -v taskforge-data:/data taskforge
-
-Then open http://127.0.0.1:8000. Tasks live in the `taskforge-data` volume (Docker-managed
-storage), so they survive restarts and rebuilt images.
-
 ## Deploy to k3s
+
+> **Don't rebuild or redeploy k3s from this code until v2 phase 1B is built.** The k3s files
+> in `k8s/` still describe the v1 (SQLite) setup; an image built from this code needs Postgres
+> and its settings, which k3s doesn't have yet, so the app would stop at startup and keep
+> restarting. To redeploy v1, build from commit `43429c5` (the last v1 commit on `main`).
 
 **k3s** is a lightweight version of Kubernetes (a system that runs and restarts containers). Here
 it runs inside WSL Ubuntu (Linux running inside Windows) on the same PC. The manifests (files
@@ -174,7 +200,7 @@ step-by-step guide, including updating, health checks and stopping safely, is in
 
 ---
 
-## Known limits (v1)
+## Known limits
 
 - **Single user, no login.** Anyone who can reach the app can change the tasks, which is why it
   only listens on this PC.
@@ -186,12 +212,14 @@ step-by-step guide, including updating, health checks and stopping safely, is in
 - **Malformed task IDs** (letters, 0, out of range) get FastAPI's bare error response instead of
   a styled page (an accepted decision in SPEC.md). A task that doesn't exist shows the main page
   with a notice.
-- **SQLite on one disk**: only one copy of the app may run at a time (the k3s setup enforces this).
+- **k3s still runs the v1 (SQLite) setup** until v2 phase 1B (below) moves it to Postgres.
 
-## Planned for v2 (not built yet)
+## v2 plan
 
 v2 is the second trip through the same pipeline. Everything in this section is approved in
-[SPEC.md](SPEC.md) (section 7) but **planned, not built**: the app described above is still v1.
+[SPEC.md](SPEC.md) (section 7). Phase 1 is being built in two parts:
+**1A (built)**: Postgres for local development (Compose), CI and tests, as described above.
+**1B (not built yet)**: Postgres on k3s, the one-time copy of the k3s tasks, and backups.
 
 **Phase 1: Postgres** (detailed in SPEC.md section 7.1). Replace SQLite with
 [Postgres](https://www.postgresql.org/), a database that runs as its own server program, everywhere

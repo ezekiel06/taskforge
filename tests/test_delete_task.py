@@ -2,10 +2,9 @@
 "Are you sure?" first). The popup itself is browser-side and is tested in tests/test_browser.py;
 these tests cover the server route, the database, and the HTML the page sends.
 
-Every test runs against its own temporary database (see tests/conftest.py).
+Every test starts with an empty tasks table in the throwaway Postgres (see tests/conftest.py).
 """
 import re
-import sqlite3
 from html.parser import HTMLParser
 
 import pytest
@@ -132,20 +131,17 @@ def test_delete_is_permanent_across_restart():
     assert state() == [(b, "survives", "", False)]
 
 
-def test_deleted_row_removed_from_db_file():
+def test_deleted_row_removed_from_database(postgres):
     with TestClient(app) as c:
         tid = add(c, "on disk")
         assert_redirect(delete(c, tid))
-    conn = sqlite3.connect(db.db_path())
-    try:
+    with postgres.connect("migration") as conn:
         rows = conn.execute("SELECT * FROM tasks").fetchall()
-    finally:
-        conn.close()
     assert rows == []
 
 
 def test_deleted_id_is_not_reused(client):
-    """AUTOINCREMENT: a new task never takes a deleted task's id, so an old page's buttons can't hit it."""
+    """The id counter never goes back: a new task never takes a deleted task's id, so an old page's buttons can't hit it."""
     old = add(client, "old")
     delete(client, old)
     new = add(client, "new")

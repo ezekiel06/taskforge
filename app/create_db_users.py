@@ -1,0 +1,102 @@
+"""Create taskforge's two database users. Run once per database, as the Postgres superuser:
+
+    python -m app.create_db_users
+
+The same command sets up the throwaway test and CI databases (SPEC.md 7.1, requirement 16).
+
+Reads from environment variables:
+    DB_HOST, DB_PORT, DB_NAME            where the database is
+    POSTGRES_USER, POSTGRES_PASSWORD     the superuser login (used only here)
+    DB_MIGRATION_USER, DB_MIGRATION_PASSWORD
+    DB_APP_USER, DB_APP_PASSWORD
+A missing password is asked for at the keyboard (not shown, not saved) when one is attached.
+
+What each user gets:
+- migration user: may create tables in the "public" schema, so it owns them. Used only by Alembic.
+- app user: SELECT, INSERT, UPDATE, DELETE on the tables the migration user creates (now and
+  later, via ALTER DEFAULT PRIVILEGES) and USAGE on their ID counters. Not CREATE on the schema,
+  not TRUNCATE, not ownership.
+
+Passwords are hashed here (SCRAM-SHA-256) before they are sent, so the server and its logs
+never see them in plain text. Nothing is printed except a final summary without passwords.
+"""
+import getpass
+import os
+import sys
+
+import psycopg
+from psycopg import sql
+
+from app import settings
+
+
+def _require(name: str, secret: bool = False) -> str:
+    value = os.environ.get(name, "")
+    if value.strip():
+        return value if secret else value.strip()
+    if secret and sys.stdin.isatty():
+        value = getpass.getpass(f"{name}: ")
+        if value:
+            return value
+    sys.exit(f"create_db_users: {name} is not set.")
+
+
+def statements(conn: psycopg.Connection, db_name: str, migrator: str, migrator_pw: str, app: str, app_pw: str):
+    """The setup SQL. Names and hashed passwords go in through psycopg's sql module, which
+    quotes them safely; nothing is pasted into SQL as raw text."""
+    mig, app_id, db = sql.Identifier(migrator), sql.Identifier(app), sql.Identifier(db_name)
+
+    def hashed(password: str, user: str) -> sql.Literal:
+        digest = conn.pgconn.encrypt_password(password.encode(), user.encode(), b"scram-sha-256")
+        return sql.Literal(digest.decode())
+
+    return [
+        sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(mig, hashed(migrator_pw, migrator)),
+        sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(app_id, hashed(app_pw, app)),
+        # Only these two users (and the superuser) may connect; nobody may make temporary tables.
+        sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(db),
+        sql.SQL("GRANT CONNECT ON DATABASE {} TO {}, {}").format(db, mig, app_id),
+        sql.SQL("REVOKE ALL ON SCHEMA public FROM PUBLIC"),
+        sql.SQL("GRANT USAGE, CREATE ON SCHEMA public TO {}").format(mig),
+        sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(app_id),
+        sql.SQL(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {}"
+        ).format(mig, app_id),
+        sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT USAGE ON SEQUENCES TO {}").format(
+            mig, app_id
+        ),
+    ]
+
+
+def main() -> None:
+    host, port, db_name = (_require(n) for n in settings.LOCATION_VARS)
+    superuser = _require("POSTGRES_USER")
+    super_pw = _require("POSTGRES_PASSWORD", secret=True)
+    migrator = _require("DB_MIGRATION_USER")
+    migrator_pw = _require("DB_MIGRATION_PASSWORD", secret=True)
+    app = _require("DB_APP_USER")
+    app_pw = _require("DB_APP_PASSWORD", secret=True)
+    try:
+        port_number = settings.parse_port(port)
+    except settings.SettingsError as exc:
+        sys.exit(f"create_db_users: {exc}")
+    if migrator == app:
+        sys.exit("create_db_users: DB_MIGRATION_USER and DB_APP_USER must be different users.")
+    target = settings.DatabaseSettings(host, port_number, db_name, superuser, super_pw)
+    try:
+        conn = psycopg.connect(host=host, port=port_number, dbname=db_name, user=superuser, password=super_pw)
+    except Exception as exc:  # noqa: BLE001 - driver, DNS or bad host name: all mean "can't connect"
+        sys.exit(f"create_db_users: {settings.connection_failure(target, exc)}")
+    try:
+        with conn, conn.cursor() as cur:  # one transaction: all of it happens, or none
+            for statement in statements(conn, db_name, migrator, migrator_pw, app, app_pw):
+                cur.execute(statement)
+    except psycopg.Error as exc:
+        sys.exit(f"create_db_users: setup failed, nothing was changed: {exc.diag.message_primary or type(exc).__name__}")
+    finally:
+        conn.close()
+    print(f"create_db_users: created {migrator!r} (migrations) and {app!r} (app) in database {db_name!r}.")
+
+
+if __name__ == "__main__":
+    main()

@@ -14,14 +14,19 @@ from app import db
 BASE = Path(__file__).parent
 TEXT_MAX = 200
 NOTES_MAX = 2000
-# Largest id SQLite can store; bigger numbers would crash the query instead of giving 404.
+# Largest id Postgres's BIGINT can store; bigger numbers would crash the query instead of giving 404.
 ID_MAX = 2**63 - 1
+# Postgres text can't hold the NUL character (code 0), so text containing it is rejected up front.
+NO_NUL = r"^[^\x00]*$"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db.init_db()
+    # Exit at startup, with a clear message, if settings are missing or Postgres can't be reached.
+    # Tables come from Alembic migrations, run as a separate step before each deploy.
+    db.check_connection()
     yield
+    db.dispose_engine()
 
 
 app = FastAPI(title="taskforge", lifespan=lifespan)
@@ -33,8 +38,8 @@ app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 class TaskIn(BaseModel):
     """Task text and notes from the add or edit form. Text is required; notes are optional. Whitespace is trimmed."""
 
-    text: str = Field(min_length=1, max_length=TEXT_MAX)
-    notes: str = Field(default="", max_length=NOTES_MAX)
+    text: str = Field(min_length=1, max_length=TEXT_MAX, pattern=NO_NUL)
+    notes: str = Field(default="", max_length=NOTES_MAX, pattern=NO_NUL)
 
     model_config = {"str_strip_whitespace": True}
 
@@ -80,6 +85,10 @@ def validate_task(text: str, notes: str) -> tuple[TaskIn | None, str]:
     except ValidationError as exc:
         bad_fields = {err["loc"][0] for err in exc.errors()}
         messages = []
+        if any(err["type"] == "string_pattern_mismatch" for err in exc.errors()):
+            # NO_NUL failed: Postgres can't store the NUL character, so it is refused.
+            messages.append("Text can't contain the NUL character (code 0).")
+            bad_fields -= {err["loc"][0] for err in exc.errors() if err["type"] == "string_pattern_mismatch"}
         if "text" in bad_fields:
             messages.append(f"Task text is required and must be 1-{TEXT_MAX} characters.")
         if "notes" in bad_fields:

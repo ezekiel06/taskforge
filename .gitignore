@@ -1,7 +1,12 @@
 .env
 .env.*
 !.env.example
-*.db
+# Database files: SQLite files and their side files, and Postgres backups
+# (pg_dump output). They hold every task and must never be committed.
+*.db*
+*.sqlite*
+*.dump
+*.sql.gz
 __pycache__/
 .venv/
 .pytest_cache/
