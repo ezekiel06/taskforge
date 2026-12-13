@@ -597,7 +597,7 @@ def text_message(task_id: int, length: int) -> str:
 
 
 def notes_message(task_id: int, length: int) -> str:
-    return f"Task {task_id}: notes are {length} characters; the limit is up to 2000."
+    return f"Task {task_id}: notes are {length} characters; the limit is 2000."
 
 
 def assert_refused_for_limit(server, path: Path, message: str, *hidden: str) -> None:

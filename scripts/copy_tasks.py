@@ -9,8 +9,8 @@ one-off Kubernetes Jobs, in this order (k8s/jobs/, steps in k8s/README.md):
 
 copy             Copies every task (same id, text, notes, done state and order). Refuses to run
                  unless Postgres's tasks table is empty, and refuses (saving nothing) if any task
-                 breaks the app's limits: text 1-200 characters, notes up to 2000. Before saving, it reads the tasks back
-                 and compares them with the SQLite file; on any difference nothing is saved.
+                 breaks the app's limits: text 1-200 characters, notes up to 2000. Before
+                 saving, it reads the tasks back and compares them with the SQLite file; on any difference nothing is saved.
 move-id-counter  Moves Postgres's ID counter past the highest task id, so new tasks still save.
                  The app user isn't allowed to change the counter, so this runs as the migration
                  user. Safe to run again.
@@ -78,7 +78,7 @@ def _checked(row: tuple) -> tuple:
     if not 1 <= len(text_) <= TEXT_MAX:
         raise CopyError(f"Task {task_id}: text is {len(text_)} characters; the limit is 1 to {TEXT_MAX}.")
     if len(notes) > NOTES_MAX:
-        raise CopyError(f"Task {task_id}: notes are {len(notes)} characters; the limit is up to {NOTES_MAX}.")
+        raise CopyError(f"Task {task_id}: notes are {len(notes)} characters; the limit is {NOTES_MAX}.")
     if type(done) is not int or done not in (0, 1):
         raise CopyError(f"Task {task_id}: done is not 0 or 1.")
     if type(position) is not int:
