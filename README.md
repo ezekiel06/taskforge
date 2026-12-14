@@ -232,11 +232,15 @@ The full numbered guide is **[k8s/README.md](k8s/README.md)**. It covers:
 - **Locking Postgres down further (Part C):** only taskforge's own pods may reach Postgres (a
   NetworkPolicy), neither database user may open Postgres's built-in databases, and every pod runs
   with the standard system-call limit (seccomp). Includes test steps that prove each one.
+- **Why the Jobs wait for the database:** with the NetworkPolicy in place, a brand-new pod is
+  blocked for its first few seconds, until k3s has added it to the rule. So every Job retries its
+  first connection for up to 60 seconds (`DB_CONNECT_WAIT_SECONDS=60`). Only "can't reach the
+  database yet" errors are retried; a wrong password fails at once. The app itself never waits.
 - Updating to a new version (run the migrations Job before restarting the app), health checks
   and stopping safely.
 
 The old SQLite disk (`k8s/pvc.yaml`) is kept, labeled "do not delete", until one week after the
-move is checked; then Zeke deletes it by hand.
+move is checked (phase 1 was verified on 2026-12-13); then Zeke deletes it by hand.
 
 ---
 
@@ -259,15 +263,21 @@ move is checked; then Zeke deletes it by hand.
 ## v2 plan
 
 v2 is the second trip through the same pipeline. Everything in this section is approved in
-[SPEC.md](SPEC.md) (section 7). Phase 1 is being built in two parts:
+[SPEC.md](SPEC.md) (section 7). Phase 1 was built in two parts, and both are done:
 **1A (built)**: Postgres for local development (Compose), CI and tests, as described above.
-**1B (built, not yet deployed)**: Postgres on k3s, the one-time copy of the k3s tasks, and
-backups ([k8s/README.md](k8s/README.md)).
+**1B (deployed to k3s on 2026-12-13)**: Postgres on k3s, the one-time copy of the k3s tasks, and
+backups ([k8s/README.md](k8s/README.md)). The copy moved 1 task and was checked; a backup was
+restored into a throwaway Postgres and its fingerprint (task count and checksum) matched. The
+Part C lock-down is applied and every check in step 18 of k8s/README.md passed. The live run also found the
+new-pod delay described under "Deploy to k3s", which the test suite had not caught; the fix
+([PR #20](https://github.com/ezekiel06/taskforge/pull/20)) is deployed and a migrations Job
+ran with it successfully.
 
-**Phase 1: Postgres** (detailed in SPEC.md section 7.1). Replace SQLite with
+**Phase 1: Postgres** (detailed in SPEC.md section 7.1). Replaced SQLite with
 [Postgres](https://www.postgresql.org/), a database that runs as its own server program, everywhere
 the app runs: locally (a Docker Compose file that starts the app and Postgres together), in CI,
-and on k3s. This phase changes storage only; the app's features and look stay the same. It plans:
+and on k3s. This phase changed storage only; the app's features and look stayed the same. It
+covered:
 
 - Postgres 19, with every Postgres image pinned to an exact digest.
 - SQLAlchemy (a Python database library) for queries, and Alembic (a migrations tool) for
@@ -295,4 +305,5 @@ Possible later upgrades named in the spec: cloud hosting and a request size limi
   template made from this project.
 - [homelab-monitoring](https://github.com/ezekiel06/homelab-monitoring): Prometheus (collects
   metrics) and Grafana (dashboards for those metrics) on k3s, monitoring the cluster and this
-  app. It is a separate project, not part of taskforge v2 (SPEC.md section 8).
+  app, including a "taskforge health" Grafana dashboard. It is a separate project, not part of
+  taskforge v2 (SPEC.md section 8).
