@@ -1,6 +1,6 @@
 # Spec: taskforge (Agentic SDLC Pilot)
 
-Status: v1.7, approved by Zeke 2026-12-13. Changes need a new version + backup.
+Status: v1.8, approved by Zeke 2026-12-15. Changes need a new version + backup.
 Purpose: a small app used to build and test a reusable, agent-driven software development lifecycle (SDLC). The app is the test subject; the pipeline is the real goal.
 
 ## 1. What the app does (v1)
@@ -114,6 +114,135 @@ Words used here:
 #### Open questions for Zeke
 None. All 14 were answered by Zeke on 2026-12-12; see the decisions log (section 9).
 
+### 7.2 v2 phase 2: AD login (approved 2026-12-15, nothing built yet)
+Goal: only people in the Active Directory group `taskforge-users` can use the app, and each person sees and changes only their own tasks. Adds login, logout, session timeouts, a login rate limit, a login audit log and CSRF protection (section 2). Task features (section 1) and look otherwise stay the same. Login ships before the Helm chart work.
+
+Words used here:
+- Active Directory (AD): the Windows server program that holds user accounts and groups. Here: domain `ADlab.local` (short name `ADLAB`), on the domain controller (DC) `WIN-CKNEPAOE9L0.ADlab.local`, 192.168.56.101, a VirtualBox host-only network.
+- LDAP: the protocol apps use to talk to AD. Plain LDAP (port 389) is unencrypted. LDAPS (port 636) is LDAP inside TLS encryption. StartTLS (switching a plain LDAP connection to encrypted partway through) is not used.
+- Bind: logging in to AD over LDAP with a username and password. A successful bind proves the password is right.
+- CA certificate: the public certificate of the authority that signed the DC's LDAPS certificate (here `ADlab-WIN-CKNEPAOE9L0-CA`). The app uses it to check it is talking to the real DC. It is public, not a secret.
+- DN (distinguished name): an object's full address in AD, for example `CN=taskforge-users,CN=Users,DC=ADlab,DC=local`.
+- `objectGUID`: AD's permanent ID for an account. It never changes, even if the account is renamed.
+- Session: the app's server-side record that a browser is logged in. The browser holds only a random ID in a cookie.
+- Cookie flags: `HttpOnly` (page scripts cannot read the cookie), `SameSite=Lax` (the browser does not send it with forms posted from other sites), `Secure` (sent over HTTPS only).
+- CSRF (cross-site request forgery): another website making your browser submit this app's forms while you are logged in. A CSRF token is a random value the app puts in its own forms and checks on every submit.
+- POST: a browser request that changes something (as opposed to just showing a page).
+- Escaped: special characters made harmless before text goes into an LDAP search.
+- ConfigMap: a k3s object holding non-secret settings or files.
+- NetworkPolicy: a k3s rule limiting which connections a pod may make or receive. "Egress" means outgoing.
+
+#### Requirements
+Login and AD
+1. Every page and action needs a logged-in session, except the login page, the login form submit, static files, and `/health` (which shows no task or user data). A request without a valid session goes to the login page; nothing else is shown. After login the app always goes to `/`; it never takes a redirect target from the request.
+2. Login checks the username and password by binding to the DC over LDAPS (port 636) only. Plain LDAP (389) and StartTLS are never used. The app refuses to start if the directory address is not `ldaps://`.
+3. The DC's certificate is always checked against the ADlab CA certificate, and its name must match the DC's name. Checking is never turned off, including in tests run against the real DC. On each connection (never as process-wide defaults) the app sets: certificate required (`OPT_X_TLS_REQUIRE_CERT` = demand), the CA file, TLS 1.2 minimum, referrals off (AD pointing the app at another server is not followed), connect limit 5 seconds and per-operation limit 10 seconds, and then `OPT_X_TLS_NEWCTX` last (python-ldap ignores the TLS settings without it).
+4. The user types a plain username (`zeke`); the app adds the domain itself and binds as `ADLAB\zeke` (this form matches only the account's own logon name, never another account's alternative login name). Allowed usernames: letters a-z, digits, `.`, `-`, `_`, 1-20 characters (AD's limit for the plain logon name). Anything else (including `@` and `\`) is refused before contact with AD. Usernames are compared without regard to upper/lower case, as AD does. The password is sent exactly as typed (not trimmed), 1-256 characters.
+5. An empty password, or one of only whitespace, is refused before any contact with AD (an LDAP bind with an empty password can succeed as an anonymous login and must never count as a login).
+6. After the bind succeeds, using that same bind (the user's own login; there is no service account and no stored AD password of any kind) the app: asks AD who it is logged in as (LDAP "Who am I?") and refuses the login if the answer is empty (anonymous) or is not `ADLAB\<username>`; then searches the search base for `sAMAccountName=<escaped username>` and requires exactly one real entry (zero, or more than one, refuses the login); then reads that entry's `objectGUID` and direct group memberships (`memberOf`).
+7. Only direct members of `taskforge-users` may log in; membership through a group nested inside it does not count. The check compares the group's full DN with the configured value (requirement 22) after parsing both, ignoring upper/lower case; the whole DN must match, so a different group with the same short name does not count. A correct password from a non-member is refused.
+8. Every failed login shows the same message ("Username or password is wrong, or you don't have access"), whatever the reason: wrong password, unknown user, not in the group, locked or disabled account, expired account, expired password or password that must be changed, or rate-limited. The real reason goes only to the audit log (requirement 18). Exception: if the DC cannot be reached or does not answer within the limits in requirement 3, the message says the login service is unavailable (this reveals nothing about the account).
+9. Directory calls run outside the app's main request loop (python-ldap waits while AD answers), so one slow login never stalls other users' pages.
+10. A login form that fails validation shows the normal login page with the generic message. It never returns FastAPI's default error body (which contains the submitted values), and request bodies are never logged.
+
+Tasks
+11. Each task belongs to one user: an owner column holding the user's `objectGUID` (stored as a Postgres `uuid`, converted from AD's bytes the same way everywhere), added by an Alembic migration. The owner always comes from the session, never from the form. Every task query includes it, so a user can list, add, edit, mark done, reorder and delete only their own tasks. Asking for another user's task by ID gets the same "not found" as a task that doesn't exist. Order (position) and reordering are per user.
+12. The migration that adds the owner column deletes every existing task (they have no owner); this carries out Zeke's decision to delete the 2 existing tasks at go-live. Before that migrate step runs in k3s, Zeke takes a `pg_dump` backup kept outside the repo (7.1 backup procedure); `k8s/README.md` puts the backup step before the migrate Job.
+13. The one-time SQLite copy (7.1 requirement 13) is finished and inserts tasks without an owner, so it cannot run after this migration. This phase removes `scripts/copy_tasks.py`, its tests, and its three Jobs in `k8s/jobs/` (`copy-tasks`, `move-id-counter`, `verify-copy`); git history keeps them. Docs and tests that mention them are updated.
+
+Sessions and CSRF
+14. Sessions are stored server-side, in a Postgres table. The cookie holds only a random session ID (at least 32 random bytes from a cryptographic source), `Path=/`, no `Domain`; the table stores only a hash (one-way fingerprint) of it, so a database backup holds no usable session. The cookie is set `HttpOnly` and `SameSite=Lax`. It is not set `Secure` in this phase, because the app is served over plain HTTP (known limit 2); `Secure` is turned on with TLS in phase 3. A new session ID is issued at login (any earlier one discarded). Expired sessions are deleted.
+15. Session timeouts, enforced by the server, fixed at Zeke's values (not settings): logged out after 30 minutes with no requests, and 8 hours after login no matter what. An expired session goes back to the login page.
+16. A Log out button on every logged-in page. Log out deletes the session on the server (not only the cookie), and is a CSRF-protected POST. Every logged-in page is sent with `Cache-Control: no-store`, so the browser's Back button does not show tasks after logout.
+17. CSRF protection on every form and POST, including login, logout and the drag-and-drop reorder (token sent in a request header). Tokens are random and checked on the server against the session. Before login, the login page gets a short-lived pre-login session holding only a CSRF token; at login it is replaced by a new session and a new token, and the old ones stop working. A request with a missing or wrong token is refused and changes nothing.
+
+Audit log and rate limit
+18. Login audit log, in a Postgres table: one entry per login attempt and per logout, with time (UTC, set by the database, not by the app), the username, success or failure, and the failure reason. The username is stored (lower-cased) only if it passed requirement 4 and AD did not report it unknown; otherwise `(invalid username)` or `(unknown user)` is stored, so a password typed into the username box is not kept. Never the password, the session ID or the cookie.
+19. The app user may add audit entries and read them, but may never change or delete them. The audit table's migration revokes UPDATE, DELETE and TRUNCATE on it from the app user (overriding 7.1 requirement 16's automatic grants), and `migrations/env.py` re-applies that on every migrate run, as it already does for `alembic_version`, so restoring a backup cannot bring those rights back.
+20. Audit entries are kept 90 days. Only the retention step removes them, and only entries older than 90 days. The retention step is a locked-down database function, created by an Alembic migration and owned by the migration user: it takes no input, has the 90 days fixed inside it, runs with its owner's rights (`SECURITY DEFINER`, with a fixed `search_path`), and only the app user may run it (`REVOKE EXECUTE ... FROM PUBLIC`, then `GRANT EXECUTE` to the app user). The app runs it once a day. Because the audit time is set by the database (requirement 18), the app cannot back-date entries to get them deleted early.
+21. App-side login rate limit, in addition to AD's lockout (threshold 5, `LockoutObservationWindow` 30 minutes, checked on the DC by Zeke; AD is left unchanged). AD forgets failed tries only after 30 minutes with no new failure, so the app follows the same clock: once a username has 3 failed tries, each less than 30 minutes after the one before, the app refuses further tries for that username, without contacting AD, until 30 minutes have passed since the last of those failures. This is Zeke's "3 failed tries per 30 minutes per username", counted so that AD's count for this app's tries never passes 3.
+    - Counted as failures: every try that reached the bind and did not succeed, including a timeout after the request was sent (AD may have counted it). Not counted: "not in group" (the password was right), tries refused before contacting AD (bad input, rate-limited, DC unreachable at connect). A successful login does not reset the count.
+    - Counted from Postgres (a hash of the lower-cased username, so the count works even when the audit entry says `(unknown user)`), so it survives restarts.
+    - Checking the count and recording the try happen together per username (for example a Postgres advisory lock held from the check until the result is written); the try is recorded before the bind, so tries sent at the same moment still reach AD at most 3 times.
+    - Wrong passwords typed elsewhere (for example a Windows login) still count toward AD's 5.
+
+Settings, build and deployment
+22. Directory settings come only from environment variables, no defaults, documented in `.env.example` with fake values: directory address (`ldaps://...`), domain, NetBIOS domain name (`ADLAB`), search base, the group's full DN, and the path of the CA certificate file. Missing, bad or unreadable settings (including a CA file that is missing) stop the app at startup with a clear error. The app does not contact the DC at startup. In k3s the CA certificate is mounted from a ConfigMap (not a Secret; it is public).
+23. LDAP library: `python-ldap` (Zeke's decision: `ldap3`'s last stable release is 2.9.1 from July 2021, with only release candidates since, while `python-ldap` is actively released, with releases in 2026; dates verified by Zeke 2026-12-15). It is built from source and needs system packages: to build, a C compiler and the OpenLDAP and SASL (login-method library) development headers; to run, the OpenLDAP client and SASL libraries. The Dockerfile installs these, and the build-only packages are not left in the final image (a multi-stage build: one stage compiles, a clean stage receives only the result). CI installs the same build packages before installing Python packages. Exact package names for the image's Debian release are listed in the PR.
+24. CI's image check (the `docker-build` job) gives the container fake directory settings and a throwaway CA file, so the app starts without a DC.
+25. An egress NetworkPolicy on the app's pods (`app=taskforge`) allows only DNS, Postgres (`taskforge-db:5432`) and the DC on port 636. Checked in `tests/test_k8s_manifests.py`.
+26. Phase 1's database rules still hold (app user only, parameterized SQL, migrations by Alembic as the migration user). The new tables (sessions, audit log) are created by an Alembic migration.
+27. Tests (automated, `pytest`, no real AD; CI cannot reach the lab): a fake directory inside Python stands in for AD and covers every automated acceptance test below. Real AD behavior is proven only by the live tests AT-L1 to AT-L6, run by hand.
+28. Docs: README, `k8s/README.md` and project `CLAUDE.md` explain the new settings, getting the CA certificate into the app, the backup before the go-live migration, the known limits below, and how to run the live tests.
+
+#### Known limits
+1. Removal from `taskforge-users`, or disabling the account in AD, takes effect at the user's next login, up to 8 hours later (accepted by Zeke). With no service account the app cannot re-check a logged-in user.
+2. Plain HTTP only, on this PC (accepted by Zeke): the k3s port-forward on localhost:8080 and Compose on 127.0.0.1:8000. The password travels unencrypted between browser and app, on this PC only. TLS is planned for phase 3; until then the app is never published beyond this PC.
+3. Anyone who can reach the login page can block a user's logins for 30 minutes by typing 3 wrong passwords for that username (accepted by Zeke). This is the cost of stopping before AD's lockout.
+
+#### Security rules for this phase
+- No AD password is ever stored, logged, printed, put in an error message or response, or sent anywhere except the LDAPS bind.
+- No service account; the app holds no AD credentials at all.
+- LDAPS only, certificate checked (requirements 2 and 3).
+- The login page never echoes the password back, including after a failed validation (requirement 10).
+- The app connects to the DC on port 636 only, enforced by the egress NetworkPolicy (requirement 25).
+- The app is not published beyond this PC until TLS is added (known limit 2).
+- gitleaks and the dependency scan still pass; each new dependency is named with the reason it is needed.
+
+#### Acceptance tests
+Automated (pytest, fake directory):
+- AT1. Not logged in: every task page and action redirects to login or is refused; no task text appears in any response. `/health` still answers. A redirect target given in the request after login is ignored.
+- AT2. Correct password, direct member of `taskforge-users`: logged in, sees own task list. The bind used `ADLAB\<username>`, over `ldaps://`, and StartTLS was never called.
+- AT3. Correct password, not in the group: refused, generic message, audit entry "not in group".
+- AT4. Correct password, member only through a nested group: refused. Member of a different group also named `taskforge-users` (different DN): refused. Group DN returned in different upper/lower case: accepted.
+- AT5. Wrong password, unknown user, locked account, disabled account, expired account, expired password, password that must be changed: each refused with the identical message; each audit entry has the right reason.
+- AT6. Empty password, and a whitespace-only password: refused with no directory call made. A password with spaces at the ends reaches the directory unchanged.
+- AT7. Usernames containing `@`, `\`, LDAP special characters (`*`, `(`, `)`, NUL, `,`, `=`), over-long, or empty, and an over-long password: refused with no directory call made, the normal login page shown, and neither value appears in the response or the audit table.
+- AT8. `Zeke` and `zeke` are the same user (same tasks, same rate-limit count).
+- AT9. "Who am I?" returns anonymous or a different account: refused. The user search returns 0 entries, or 2 entries: refused.
+- AT10. App started with an `ldap://` address, with any directory setting missing, or with a CA file path that does not exist: exits with a clear error, no password shown.
+- AT11. DC unreachable or not answering: login fails within the time limits with the "unavailable" message; no session created; while one login hangs, another logged-in user's task page still loads.
+- AT12. The LDAP connection has certificate checking set to demand, the CA file, TLS 1.2 minimum, referrals off, the time limits, and a new TLS context made after those settings.
+- AT13. User A cannot see, edit, mark done, reorder or delete user B's tasks, including by guessing task IDs or sending an owner in the form; each attempt gets "not found" and B's task is unchanged. A reorders their own tasks while B has open tasks: it succeeds and B's order is unchanged. Tasks are stored under the `objectGUID`; a user renamed in the fake directory (same `objectGUID`) still sees their tasks.
+- AT14. Idle 30 minutes: next request goes to login. 8 hours after login, even with steady activity: goes to login. (Clock is faked in tests.) Expired sessions are removed from the sessions table.
+- AT15. Log out: the old session ID no longer works, even if the cookie is replayed. Every logged-in page has a Log out button and `Cache-Control: no-store`.
+- AT16. Session ID and CSRF token change at login; a session ID or CSRF token from before login is not accepted afterwards. The sessions table holds no raw session ID.
+- AT17. Cookie has `HttpOnly`, `SameSite=Lax`, `Path=/` and no `Domain`.
+- AT18. Rate limit: after 3 failures for one username, each less than 30 minutes after the one before, the 4th try is refused without a directory call, even with the right password; another username is unaffected; refused tries and "not in group" do not count; a success does not reset the count; failures at minutes 0, 1 and 2 keep the username refused until minute 32 (30 minutes after the last failure), not minute 30; tries work again after that; the count survives an app restart; 10 tries for one username sent at the same moment make at most 3 directory calls.
+- AT19. CSRF: every POST (login, logout, add, edit, done, reorder, delete) with a missing or wrong token is refused and changes nothing.
+- AT20. Audit log: entries for success, each failure reason, rate-limited tries and logout, with the time set by the database; the test password string appears nowhere in the audit table, the sessions table or app output; a password-like string typed as the username of an account that doesn't exist is stored as `(unknown user)`.
+- AT21. Audit retention: entries older than 90 days are deleted; younger ones are kept.
+- AT22. Go-live migration: on a database holding tasks, the migration leaves zero tasks and the owner column in place; running it twice changes nothing the second time.
+- AT23. The app user cannot change tables, and cannot change, delete or truncate audit entries, including after a backup is restored and migrations are run.
+- AT24. The built image contains no C compiler or development headers. The `docker-build` CI job starts the image with fake directory settings.
+- AT25. The egress NetworkPolicy exists and allows only DNS, Postgres 5432 and the DC on 636.
+- AT26. `scripts/copy_tasks.py`, its tests and its three Jobs are gone, and no doc or test still refers to them.
+
+Live, by hand against ADlab (Zeke, or an agent with Zeke watching):
+- AT-L1. `zeke` logs in through the k3s copy over LDAPS; certificate checked.
+- AT-L2. `testuser2` logs in (another browser or private window). Each adds a task; neither sees the other's task, and opening the other's task ID by URL gets "not found".
+- AT-L3. An AD account not in `taskforge-users` is refused with the generic message.
+- AT-L4. Wrong password 3 times for `testuser2`: the app's rate limit stops the 4th try. Wait just over 30 minutes after the last wrong try, then 3 wrong again: the AD account is still not locked (it still logs in after the next wait). The audit log shows every attempt and no password.
+- AT-L5. With a wrong CA certificate file mounted, login fails (the app does not connect to an unchecked DC).
+- AT-L6. With the directory address set to `ldaps://192.168.56.101` (the IP, which does not match the certificate's name), login fails.
+
+#### Definition of done (phase 2)
+- Every acceptance test above passes (automated in CI, live ones run and recorded)
+- The 2 old tasks backed up, then deleted at go-live
+- Secret scan and dependency scan pass; built image checked for credentials and for build-only packages
+- README.md, `k8s/README.md`, project `CLAUDE.md` updated, including the known limits
+- Zeke has approved the merge and each deploy
+
+#### Open items (known, not solved by this spec)
+- Getting the CA's public certificate out of the DC VM and into the repo or a ConfigMap.
+- Making k3s (and Docker Compose) resolve `WIN-CKNEPAOE9L0.ADlab.local`; the certificate name check (requirement 3) needs the name, not the IP.
+- The DC's clock was about 3h42m wrong (being fixed). A wrong clock can make certificate dates and session/lockout times look wrong.
+- Port 636 has not been confirmed reachable from a k3s pod (only 389 has); needs a check.
+- The exact DN of `taskforge-users` (which container it is in) is not yet confirmed; it goes in the group setting (requirement 22).
+
+#### Open questions for Zeke
+None. The 6 questions of draft 2 (kept in `backups/SPEC.v1.8-draft2.md`) were answered by Zeke on 2026-12-15; see the decisions log (section 9).
+
 ## 8. Separate follow-on project (not part of taskforge v2)
 - Install Prometheus (collects metrics) and Grafana (dashboards for those metrics) on Zeke's k3s with Helm
 - They monitor the cluster and taskforge
@@ -151,6 +280,24 @@ None. All 14 were answered by Zeke on 2026-12-12; see the decisions log (section
 - v2 phase 1 hardening, built-in databases: neither database user may connect to `postgres` or `template1`, the same way for both (`REVOKE ALL ... FROM PUBLIC`, done by the user-setup command). Databases created before this get it once by hand, run by Zeke as the superuser like the user setup, with the documented command (Zeke, 2026-12-13)
 - v2 phase 1 hardening, system calls: every k3s pod (the app, Postgres and all Jobs) runs with `seccompProfile: RuntimeDefault`, the container runtime's standard system-call filter (Zeke, 2026-12-13)
 - v2 phase 1 Job connection retry: the one-off tools (user setup, Alembic migrations, the task copy) retry their first database connection for up to `DB_CONNECT_WAIT_SECONDS` (0-600, default 0 = off); every k3s Job sets 60, because the live k3s run showed a brand-new pod is blocked by the NetworkPolicy for its first few seconds. Only "can't reach / starting up" errors are retried; a wrong password, missing user or missing database fails at once. The app never waits and still exits at startup if it can't connect (req 3). Built in PR #20 (Zeke, 2026-12-13)
+- v2 phase 2 tasks: each user sees only their own tasks; the owner is the user's `objectGUID`, not the username (Zeke, 2026-12-15)
+- v2 phase 2 access: only direct members of the AD group `taskforge-users` may log in, not members of nested groups; the group check uses the user's own bind, no service account (Zeke, 2026-12-15)
+- v2 phase 2 username: the user types plain `zeke`; the app adds the domain (Zeke, 2026-12-15)
+- v2 phase 2 data: the 2 existing tasks are deleted at go-live (Zeke, 2026-12-15)
+- v2 phase 2 directory: LDAPS only, never plain LDAP (Zeke, 2026-12-15)
+- v2 phase 2 sessions: 30 minutes idle and 8 hours absolute timeout, enforced server-side, plus a Log out button; sessions in a Postgres table (Zeke, 2026-12-15)
+- v2 phase 2 rate limit: app-side, 3 failed tries per 30 minutes per username, in addition to AD's lockout (threshold 5); 30 matches AD's `LockoutObservationWindow` (30 minutes, checked on the DC), so the app always stops before AD locks the account; AD left unchanged (Zeke, 2026-12-15)
+- v2 phase 2 audit: login audit log with time, username, success/fail, never passwords; in a Postgres table; entries kept 90 days (Zeke, 2026-12-15)
+- v2 phase 2 known limit: removal from `taskforge-users`, or disabling the account, takes effect at the next login (up to 8 hours); documented (Zeke, 2026-12-15)
+- v2 phase 2 known limit: plain HTTP only, on this PC (127.0.0.1), until TLS in phase 3; documented (Zeke, 2026-12-15)
+- v2 phase 2 LDAP library: `python-ldap`, not `ldap3` (`ldap3`'s last stable release is 2.9.1, July 2021, only release candidates since; `python-ldap` is actively released, with releases in 2026; dates verified by Zeke 2026-12-15); its system packages are noted for the Dockerfile (Zeke, 2026-12-15)
+- v2 phase 2 tests: a fake directory for automated tests; real AD proven by live tests, including a second account, `testuser2`, proving users cannot see each other's tasks (Zeke, 2026-12-15)
+- v2 phase 2 audit retention: a locked-down database function deletes audit entries older than 90 days, run once a day (Zeke, 2026-12-15)
+- v2 phase 2 known limit: anyone reaching the login page can block a username for 30 minutes with 3 wrong passwords; documented (Zeke, 2026-12-15)
+- v2 phase 2 cleanup: the SQLite copy script, its tests and its 3 k3s Jobs are removed in this phase; git history keeps them (Zeke, 2026-12-15)
+- v2 phase 2 usernames: letters a-z, digits, `.`, `-`, `_`, 1-20 characters; `zeke` and `testuser2` fit (Zeke, 2026-12-15)
+- v2 phase 2 order: login ships before the Helm chart work (Zeke, 2026-12-15)
+- SPEC v1.8 approved: section 7.2, v2 phase 2: AD login (Zeke, 2026-12-15)
 
 ## 10. Open questions
-None.
+None. Phase 2's questions were all answered by Zeke on 2026-12-15; see the decisions log.
