@@ -1,6 +1,6 @@
 # Spec: taskforge (Agentic SDLC Pilot)
 
-Status: v1.8, approved by Zeke 2026-12-15. Changes need a new version + backup.
+Status: v1.8, approved by Zeke 2026-12-15; v1.8.1 (2026-12-15) only marks the 7.2 open items resolved, at Zeke's request, with no requirement changed. Changes need a new version + backup.
 Purpose: a small app used to build and test a reusable, agent-driven software development lifecycle (SDLC). The app is the test subject; the pipeline is the real goal.
 
 ## 1. What the app does (v1)
@@ -114,7 +114,7 @@ Words used here:
 #### Open questions for Zeke
 None. All 14 were answered by Zeke on 2026-12-12; see the decisions log (section 9).
 
-### 7.2 v2 phase 2: AD login (approved 2026-12-15, nothing built yet)
+### 7.2 v2 phase 2: AD login (approved 2026-12-15; built on branch feature/ad-login, not yet deployed)
 Goal: only people in the Active Directory group `taskforge-users` can use the app, and each person sees and changes only their own tasks. Adds login, logout, session timeouts, a login rate limit, a login audit log and CSRF protection (section 2). Task features (section 1) and look otherwise stay the same. Login ships before the Helm chart work.
 
 Words used here:
@@ -233,12 +233,12 @@ Live, by hand against ADlab (Zeke, or an agent with Zeke watching):
 - README.md, `k8s/README.md`, project `CLAUDE.md` updated, including the known limits
 - Zeke has approved the merge and each deploy
 
-#### Open items (known, not solved by this spec)
-- Getting the CA's public certificate out of the DC VM and into the repo or a ConfigMap.
-- Making k3s (and Docker Compose) resolve `WIN-CKNEPAOE9L0.ADlab.local`; the certificate name check (requirement 3) needs the name, not the IP.
-- The DC's clock was about 3h42m wrong (being fixed). A wrong clock can make certificate dates and session/lockout times look wrong.
-- Port 636 has not been confirmed reachable from a k3s pod (only 389 has); needs a check.
-- The exact DN of `taskforge-users` (which container it is in) is not yet confirmed; it goes in the group setting (requirement 22).
+#### Open items (all resolved, verified 2026-12-15)
+- Resolved: the CA's public certificate was taken out of the DC VM (DER, SHA-256 fingerprint 06:61:E3:C5:7E:9B:9E:CB:8C:7C:96:1C:32:49:34:98:14:17:D7:69:42:B7:69:25:A6:D4:CB:A4:EE:D7:3E:44; `openssl s_client` with it returns "Verify return code: 0"). It is in the repo as PEM, `certs/adlab-ca.pem`, and in the ConfigMap `k8s/adlab-ca-configmap.yaml`.
+- Resolved: k3s resolves `WIN-CKNEPAOE9L0.ADlab.local` to 192.168.56.101 through `hostAliases` in the app's Deployment (not a CoreDNS change). Docker Compose does the same with `extra_hosts`.
+- Resolved: the DC's clock is fixed (Central time, w32time syncing).
+- Resolved: port 636 is reachable from a k3s pod.
+- Resolved: the group's DN is `CN=taskforge-users,CN=Users,DC=ADlab,DC=local`.
 
 #### Open questions for Zeke
 None. The 6 questions of draft 2 (kept in `backups/SPEC.v1.8-draft2.md`) were answered by Zeke on 2026-12-15; see the decisions log (section 9).

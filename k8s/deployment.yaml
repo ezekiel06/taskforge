@@ -4,6 +4,9 @@
 # Tasks live in Postgres (postgres-*.yaml). The app logs in as the app user only; its password
 # comes from the Secret taskforge-db-app, which Zeke creates by hand (k8s/README.md).
 # The old SQLite disk (pvc.yaml) is no longer mounted.
+# Logins (SPEC.md 7.2): the app checks passwords against the ADlab domain controller over LDAPS,
+# trusting only the ADlab CA (ConfigMap taskforge-adlab-ca, adlab-ca-configmap.yaml). It holds no
+# AD password of its own. app-networkpolicy.yaml limits where this pod may connect.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,6 +28,15 @@ spec:
     spec:
       # The app needs no access to the Kubernetes API.
       automountServiceAccountToken: false
+      # The domain controller's name, which its LDAPS certificate is checked against
+      # (SPEC 7.2 req 3), points at its address on the VirtualBox host-only network.
+      # Done here, not by changing k3s's DNS (CoreDNS), so nothing else in the cluster changes.
+      # Kubernetes only accepts lower-case names here; name lookups and the certificate
+      # check ignore case, so it still matches LDAP_URL below.
+      hostAliases:
+        - ip: "192.168.56.101"
+          hostnames:
+            - "win-cknepaoe9l0.adlab.local"
       # Same ordinary user the Dockerfile creates (uid/gid 10001), never root.
       securityContext:
         runAsNonRoot: true
@@ -61,3 +73,28 @@ spec:
                 secretKeyRef:
                   name: taskforge-db-app
                   key: password
+            # Active Directory (SPEC 7.2 req 22). None of these is a secret.
+            - name: LDAP_URL
+              value: ldaps://WIN-CKNEPAOE9L0.ADlab.local
+            - name: LDAP_DOMAIN
+              value: ADlab.local
+            - name: LDAP_NETBIOS_DOMAIN
+              value: ADLAB
+            - name: LDAP_SEARCH_BASE
+              value: DC=ADlab,DC=local
+            - name: LDAP_GROUP_DN
+              value: CN=taskforge-users,CN=Users,DC=ADlab,DC=local
+            - name: LDAP_CA_CERT_FILE
+              value: /etc/taskforge/adlab-ca/adlab-ca.pem
+          volumeMounts:
+            - name: adlab-ca
+              mountPath: /etc/taskforge/adlab-ca
+              readOnly: true
+      volumes:
+        # The ADlab CA's public certificate (not a secret), from adlab-ca-configmap.yaml.
+        - name: adlab-ca
+          configMap:
+            name: taskforge-adlab-ca
+            items:
+              - key: adlab-ca.pem
+                path: adlab-ca.pem

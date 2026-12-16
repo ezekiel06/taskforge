@@ -11,3 +11,8 @@ alembic
 # psycopg: the driver that talks to Postgres. [binary] bundles the Postgres client library,
 # so the image needs no extra system packages.
 psycopg[binary]
+# python-ldap: logs users in against Active Directory over LDAPS (SPEC.md 7.2 req 23; Zeke chose
+# it over ldap3, whose last stable release is from 2021). Compiled in the image (see Dockerfile).
+# It has no Windows build, so it is skipped on Windows: tests there use the fake directory, and
+# the tests that need the real library run in CI (Linux).
+python-ldap; sys_platform != "win32"

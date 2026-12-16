@@ -16,7 +16,8 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 from tests.conftest import ROOT, run_tool, start_postgres, stop_postgres
-from tests.startup_helpers import assert_no_password, running_app
+from tests.fake_directory import ZEKE
+from tests.startup_helpers import assert_no_password, logged_in_opener, running_app
 
 TEXT_MAX = 200
 NOTES_MAX = 2000
@@ -84,8 +85,8 @@ def test_first_upgrade_succeeds(fresh):
     assert_no_password(r.stdout + r.stderr, fresh.server.migration_password)
 
 
-def test_upgrade_creates_tasks_and_alembic_version_only(fresh):
-    assert public_tables(fresh.server) == ["alembic_version", "tasks"]
+def test_upgrade_creates_exactly_the_expected_tables(fresh):
+    assert public_tables(fresh.server) == ["alembic_version", "login_attempts", "login_audit", "sessions", "tasks"]
 
 
 def test_alembic_version_is_head(fresh):
@@ -110,6 +111,7 @@ def test_tasks_columns_types_defaults_and_not_null(fresh):
         ("notes", "text", "NO", "''::text", "NO", None),
         ("done", "boolean", "NO", "false", "NO", None),
         ("position", "bigint", "NO", "0", "NO", None),
+        ("owner", "uuid", "NO", None, "NO", None),  # SPEC 7.2 req 11: the owner's AD objectGUID
     ]
 
 
@@ -135,7 +137,7 @@ def test_tables_are_owned_by_migration_user(fresh):
 
 def test_defaults_fill_in_on_insert(fresh):
     with fresh.server.connect("app") as conn:
-        conn.execute("INSERT INTO tasks (text) VALUES (%s)", ("defaults check",))
+        conn.execute("INSERT INTO tasks (owner, text) VALUES (%s, %s)", (ZEKE, "defaults check"))
         row = conn.execute("SELECT notes, done, position FROM tasks WHERE text = %s", ("defaults check",)).fetchone()
         conn.execute("DELETE FROM tasks WHERE text = %s", ("defaults check",))
     assert row == ("", False, 0)
@@ -146,23 +148,24 @@ def test_null_text_is_refused_by_the_table(fresh):
 
     with fresh.server.connect("app") as conn:
         with pytest.raises(psycopg.errors.NotNullViolation):
-            conn.execute("INSERT INTO tasks (text) VALUES (NULL)")
+            conn.execute("INSERT INTO tasks (owner, text) VALUES (%s, NULL)", (ZEKE,))
 
 
 def test_app_works_against_freshly_migrated_database(fresh):
     server = fresh.server
     text = "<b>bold</b> & 'quotes' \"; DROP TABLE tasks; --"
     with running_app(server.env(app=True)) as url:
-        body = urllib.parse.urlencode({"text": text, "notes": "first note \U0001F680"}).encode()
+        opener, csrf = logged_in_opener(url)
+        body = urllib.parse.urlencode({"text": text, "notes": "first note \U0001F680", "csrf_token": csrf}).encode()
         # urllib follows the 303 back to the main page.
-        with urllib.request.urlopen(urllib.request.Request(f"{url}/tasks", data=body), timeout=10) as r:
+        with opener.open(urllib.request.Request(f"{url}/tasks", data=body), timeout=10) as r:
             assert r.status == 200
             page = r.read().decode()
     assert "&lt;b&gt;bold&lt;/b&gt;" in page
     assert "<b>bold</b>" not in page
     with server.connect("migration") as conn:
-        rows = conn.execute("SELECT text, notes, done FROM tasks WHERE text = %s", (text,)).fetchall()
-        assert rows == [(text, "first note \U0001F680", False)]
+        rows = conn.execute("SELECT text, notes, done, owner FROM tasks WHERE text = %s", (text,)).fetchall()
+        assert rows == [(text, "first note \U0001F680", False, ZEKE)]
         assert "tasks" in public_tables(server)
         conn.execute("DELETE FROM tasks WHERE text = %s", (text,))
 
@@ -209,7 +212,8 @@ def test_second_upgrade_changes_nothing(fresh):
     with server.connect("app") as conn:
         for i, (text, notes, done) in enumerate(TRICKY_ROWS, start=1):
             conn.execute(
-                "INSERT INTO tasks (text, notes, done, position) VALUES (%s, %s, %s, %s)", (text, notes, done, i)
+                "INSERT INTO tasks (owner, text, notes, done, position) VALUES (%s, %s, %s, %s, %s)",
+                (ZEKE, text, notes, done, i),
             )
         rows_before = conn.execute("SELECT id, text, notes, done, position FROM tasks ORDER BY id").fetchall()
     schema_before = schema_snapshot(server)

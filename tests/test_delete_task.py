@@ -8,9 +8,10 @@ import re
 from html.parser import HTMLParser
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.helpers import AuthedClient as TestClient
 
 from app import db
+from tests.fake_directory import ZEKE
 from app.main import ID_MAX, app
 
 CONFIRM = "return confirm('Are you sure?')"
@@ -25,7 +26,7 @@ def client():
 def add(client, text, notes=""):
     r = client.post("/tasks", data={"text": text, "notes": notes}, follow_redirects=False)
     assert r.status_code == 303
-    return next(t["id"] for t in reversed(db.list_tasks()) if t["text"] == text)
+    return next(t["id"] for t in reversed(db.list_tasks(ZEKE)) if t["text"] == text)
 
 
 def delete(client, task_id):
@@ -33,7 +34,7 @@ def delete(client, task_id):
 
 
 def state():
-    return [(t["id"], t["text"], t["notes"], t["done"]) for t in db.list_tasks()]
+    return [(t["id"], t["text"], t["notes"], t["done"]) for t in db.list_tasks(ZEKE)]
 
 
 def assert_redirect(r):
@@ -105,7 +106,7 @@ def test_delete_completed_task(client):
 def test_delete_last_task_shows_empty_message(client):
     tid = add(client, "only")
     assert_redirect(delete(client, tid))
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
     page = client.get("/").text
     assert "No tasks yet." in page
     assert "No completed tasks." in page
@@ -174,7 +175,7 @@ def test_nonexistent_id_returns_404(client):
 def test_nonexistent_on_empty_db(client):
     r = delete(client, 1)
     assert r.status_code == 404
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
 
 
 def test_max_id_nonexistent_is_404(client):
@@ -225,7 +226,7 @@ def test_empty_id_rejected(client):
     add(client, "only")
     r = client.post("/tasks//delete", follow_redirects=False)
     assert r.status_code in (404, 422)
-    assert len(db.list_tasks()) == 1
+    assert len(db.list_tasks(ZEKE)) == 1
 
 
 def test_body_cannot_change_which_task_is_deleted(client):
@@ -296,13 +297,13 @@ def test_html_escaped_after_delete_and_on_404(client):
 # ---------- db layer directly ----------
 
 def test_db_delete_returns_false_for_missing():
-    assert db.delete_task(1) is False
-    assert db.delete_task(ID_MAX) is False
+    assert db.delete_task(ZEKE, 1) is False
+    assert db.delete_task(ZEKE, ID_MAX) is False
 
 
 def test_db_delete_removes_only_that_row():
-    db.add_task("a", "")
-    db.add_task("b", "")
-    assert db.delete_task(1) is True
-    assert [t["text"] for t in db.list_tasks()] == ["b"]
-    assert db.delete_task(1) is False
+    db.add_task(ZEKE, "a", "")
+    db.add_task(ZEKE, "b", "")
+    assert db.delete_task(ZEKE, 1) is True
+    assert [t["text"] for t in db.list_tasks(ZEKE)] == ["b"]
+    assert db.delete_task(ZEKE, 1) is False

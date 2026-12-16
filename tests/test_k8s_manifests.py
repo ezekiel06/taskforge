@@ -1,4 +1,4 @@
-"""Checks the k3s files in k8s/ say what SPEC.md 7.1 (phase 1B) needs.
+"""Checks the k3s files in k8s/ say what SPEC.md 7.1 (phase 1B) and 7.2 (AD login) need.
 
 These read the YAML only; they do not talk to a cluster.
 """
@@ -13,7 +13,8 @@ from tests import conftest
 K8S = Path(__file__).resolve().parent.parent / "k8s"
 JOBS = K8S / "jobs"
 SECRETS = {"superuser": "taskforge-db-superuser", "migration": "taskforge-db-migration", "app": "taskforge-db-app"}
-JOB_FILES = ["copy-tasks.yaml", "create-users.yaml", "migrate.yaml", "move-id-counter.yaml", "verify-copy.yaml"]
+# The SQLite copy jobs were removed in phase 2 (SPEC 7.2 req 13); git history keeps them.
+JOB_FILES = ["create-users.yaml", "migrate.yaml"]
 
 
 def load(path: Path) -> dict:
@@ -109,8 +110,9 @@ def job(name: str) -> dict:
 def test_k8s_folder_holds_only_the_reviewed_files():
     # README step 12 applies the whole folder (not jobs/), so any new file there goes live.
     assert sorted(p.name for p in K8S.iterdir()) == [
-        "README.md", "deployment.yaml", "jobs", "postgres-deployment.yaml", "postgres-networkpolicy.yaml",
-        "postgres-pvc.yaml", "postgres-service.yaml", "pvc.yaml", "service.yaml",
+        "README.md", "adlab-ca-configmap.yaml", "app-networkpolicy.yaml", "deployment.yaml", "jobs",
+        "postgres-deployment.yaml", "postgres-networkpolicy.yaml", "postgres-pvc.yaml", "postgres-service.yaml",
+        "pvc.yaml", "service.yaml",
     ]
     assert sorted(p.name for p in JOBS.iterdir()) == JOB_FILES
 
@@ -141,8 +143,15 @@ def test_deployment_matches_dockerfile_user(deployment):
 
 
 def test_app_no_longer_mounts_the_old_sqlite_disk(deployment):
-    assert "volumes" not in pod_spec(deployment)
-    assert "volumeMounts" not in container(deployment)
+    # Its only volume is the ADlab CA certificate, from a ConfigMap, read-only (SPEC 7.2 req 22).
+    assert claims_used(deployment) == {}
+    assert pod_spec(deployment)["volumes"] == [{
+        "name": "adlab-ca",
+        "configMap": {"name": "taskforge-adlab-ca", "items": [{"key": "adlab-ca.pem", "path": "adlab-ca.pem"}]},
+    }]
+    assert container(deployment)["volumeMounts"] == [
+        {"name": "adlab-ca", "mountPath": "/etc/taskforge/adlab-ca", "readOnly": True}
+    ]
 
 
 def test_app_gets_only_the_app_login(deployment):
@@ -153,6 +162,13 @@ def test_app_gets_only_the_app_login(deployment):
         "DB_NAME": "taskforge",
         "DB_APP_USER": "taskforge_app",
         "DB_APP_PASSWORD": ("secret", SECRETS["app"], "password"),
+        # Active Directory (SPEC 7.2 req 22): settings only, no AD password (no service account).
+        "LDAP_URL": "ldaps://WIN-CKNEPAOE9L0.ADlab.local",
+        "LDAP_DOMAIN": "ADlab.local",
+        "LDAP_NETBIOS_DOMAIN": "ADLAB",
+        "LDAP_SEARCH_BASE": "DC=ADlab,DC=local",
+        "LDAP_GROUP_DN": "CN=taskforge-users,CN=Users,DC=ADlab,DC=local",
+        "LDAP_CA_CERT_FILE": "/etc/taskforge/adlab-ca/adlab-ca.pem",
     }
     assert secrets_used(deployment) == {SECRETS["app"]}
 
@@ -186,18 +202,11 @@ def test_old_sqlite_disk_is_kept_and_marked_do_not_delete(pvc):
     assert pvc["spec"] == {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}
 
 
-def test_only_the_copy_jobs_mount_the_old_disk_and_read_only():
+def test_no_workload_mounts_the_old_disk():
     for path in all_manifests():
         obj = load(path)
-        if obj["kind"] not in ("Deployment", "Job"):
-            continue
-        claims = claims_used(obj)
-        if path.name in ("copy-tasks.yaml", "verify-copy.yaml"):
-            assert claims == {"taskforge-data": True}, path.name
-            mounts = container(obj)["volumeMounts"]
-            assert [(m["mountPath"], m.get("readOnly")) for m in mounts] == [("/data", True)], path.name
-        else:
-            assert "taskforge-data" not in claims, path.name
+        if obj["kind"] in ("Deployment", "Job"):
+            assert "taskforge-data" not in claims_used(obj), path.name
 
 
 # ---------- Postgres ----------
@@ -302,9 +311,6 @@ JOB_LOGINS = {
     # file: (command, Secrets it may read)
     "create-users.yaml": (["python", "-m", "app.create_db_users"], {"superuser", "migration", "app"}),
     "migrate.yaml": (["alembic", "upgrade", "head"], {"migration"}),
-    "copy-tasks.yaml": (["python", "-m", "scripts.copy_tasks", "copy", "/data/taskforge.db"], {"app"}),
-    "move-id-counter.yaml": (["python", "-m", "scripts.copy_tasks", "move-id-counter"], {"migration"}),
-    "verify-copy.yaml": (["python", "-m", "scripts.copy_tasks", "verify", "/data/taskforge.db"], {"app"}),
 }
 
 
@@ -407,13 +413,6 @@ def test_readme_never_deletes_the_whole_folder_or_runs_a_delete_of_postgres_data
     # The only delete of the old disk is the hand-run one, a week after checking.
     old_disk_deletes = [c for c in commands if "delete" in c and "taskforge-data" in c]
     assert old_disk_deletes == ["sudo k3s kubectl delete pvc taskforge-data"]
-
-
-def test_readme_stops_the_old_app_before_copying(readme):
-    stop = readme.index("scale deployment/taskforge --replicas=0")
-    assert stop < readme.index("kubectl create -f jobs/copy-tasks.yaml")
-    assert stop < readme.index("kubectl create -f jobs/verify-copy.yaml")
-    assert readme.index("kubectl create -f jobs/verify-copy.yaml") < readme.index("sudo k3s kubectl apply -f .")
 
 
 def test_readme_builds_and_imports_the_image_the_manifests_use(readme, deployment):

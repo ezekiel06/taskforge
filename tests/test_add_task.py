@@ -5,9 +5,10 @@ Every test starts with an empty tasks table in the throwaway Postgres (see tests
 import html
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.helpers import AuthedClient as TestClient
 
 from app import db
+from tests.fake_directory import ZEKE
 from app.main import NOTES_MAX, TEXT_MAX, app
 
 
@@ -29,7 +30,7 @@ def post_task(client, text=None, notes=None, **kwargs):
 
 def assert_rejected(resp):
     assert resp.status_code == 422
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
 
 
 def assert_error_shown(resp):
@@ -48,7 +49,7 @@ def test_add_task_with_notes_redirects_and_shows(client):
     assert "Buy milk" in page.text
     assert "2 litres" in page.text
     assert 'role="alert"' not in page.text
-    tasks = db.list_tasks()
+    tasks = db.list_tasks(ZEKE)
     assert len(tasks) == 1
     assert tasks[0]["text"] == "Buy milk"
     assert tasks[0]["notes"] == "2 litres"
@@ -57,7 +58,7 @@ def test_add_task_with_notes_redirects_and_shows(client):
 def test_add_task_without_notes_field(client):
     r = post_task(client, "Walk dog")
     assert r.status_code == 303
-    tasks = db.list_tasks()
+    tasks = db.list_tasks(ZEKE)
     assert [(t["text"], t["notes"]) for t in tasks] == [("Walk dog", "")]
     page = client.get("/")
     assert "Walk dog" in page.text
@@ -67,7 +68,7 @@ def test_add_task_without_notes_field(client):
 def test_add_task_with_empty_notes(client):
     r = post_task(client, "Walk dog", "")
     assert r.status_code == 303
-    assert db.list_tasks()[0]["notes"] == ""
+    assert db.list_tasks(ZEKE)[0]["notes"] == ""
 
 
 def test_follow_redirect_lands_on_index(client):
@@ -87,14 +88,14 @@ def test_multiple_tasks_shown_in_insertion_order(client):
     page = client.get("/").text
     positions = [page.index(n) for n in names]
     assert positions == sorted(positions)
-    assert [t["text"] for t in db.list_tasks()] == names
+    assert [t["text"] for t in db.list_tasks(ZEKE)] == names
     assert "No tasks yet." not in page
 
 
 def test_whitespace_is_trimmed(client):
     r = post_task(client, "   padded text \t\n", "  padded notes  ")
     assert r.status_code == 303
-    t = db.list_tasks()[0]
+    t = db.list_tasks(ZEKE)[0]
     assert t["text"] == "padded text"
     assert t["notes"] == "padded notes"
 
@@ -102,7 +103,7 @@ def test_whitespace_is_trimmed(client):
 def test_whitespace_only_notes_saved_as_empty(client):
     r = post_task(client, "task", "    ")
     assert r.status_code == 303
-    assert db.list_tasks()[0]["notes"] == ""
+    assert db.list_tasks(ZEKE)[0]["notes"] == ""
 
 
 # ---------- persistence ----------
@@ -110,14 +111,14 @@ def test_whitespace_only_notes_saved_as_empty(client):
 def test_persistence_via_db_and_fresh_client():
     with TestClient(app) as c1:
         assert post_task(c1, "persist me", "and my notes").status_code == 303
-    stored = db.list_tasks()
+    stored = db.list_tasks(ZEKE)
     assert [(t["text"], t["notes"]) for t in stored] == [("persist me", "and my notes")]
     # A brand-new client (fresh app startup) still sees the task.
     with TestClient(app) as c2:
         page = c2.get("/")
         assert "persist me" in page.text
         assert "and my notes" in page.text
-    assert len(db.list_tasks()) == 1  # startup did not wipe or duplicate
+    assert len(db.list_tasks(ZEKE)) == 1  # startup did not wipe or duplicate
 
 
 def test_written_to_the_configured_database(postgres):
@@ -167,7 +168,7 @@ def test_text_exactly_max_ok(client):
     assert TEXT_MAX == 200
     r = post_task(client, text)
     assert r.status_code == 303
-    assert db.list_tasks()[0]["text"] == text
+    assert db.list_tasks(ZEKE)[0]["text"] == text
 
 
 def test_text_over_max_rejected(client):
@@ -186,7 +187,7 @@ def test_text_max_with_surrounding_whitespace_ok(client):
     # Trimming happens before the length check.
     r = post_task(client, "   " + "b" * TEXT_MAX + "   ")
     assert r.status_code == 303
-    assert db.list_tasks()[0]["text"] == "b" * TEXT_MAX
+    assert db.list_tasks(ZEKE)[0]["text"] == "b" * TEXT_MAX
 
 
 def test_notes_exactly_max_ok(client):
@@ -194,7 +195,7 @@ def test_notes_exactly_max_ok(client):
     assert NOTES_MAX == 2000
     r = post_task(client, "task", notes)
     assert r.status_code == 303
-    assert db.list_tasks()[0]["notes"] == notes
+    assert db.list_tasks(ZEKE)[0]["notes"] == notes
 
 
 def test_notes_over_max_rejected(client):
@@ -208,7 +209,7 @@ def test_unicode_length_counted_in_characters(client):
     text = "é" * TEXT_MAX
     assert post_task(client, text).status_code == 303
     assert post_task(client, "é" * (TEXT_MAX + 1)).status_code == 422
-    assert [t["text"] for t in db.list_tasks()] == [text]
+    assert [t["text"] for t in db.list_tasks(ZEKE)] == [text]
 
 
 # ---------- wrong types ----------
@@ -230,13 +231,13 @@ def test_file_upload_instead_of_text_rejected(client):
         follow_redirects=False,
     )
     assert r.status_code == 422
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
 
 
 def test_numeric_looking_text_stored_as_string(client):
     r = post_task(client, "12345", "0")
     assert r.status_code == 303
-    t = db.list_tasks()[0]
+    t = db.list_tasks(ZEKE)[0]
     assert t["text"] == "12345" and isinstance(t["text"], str)
     assert t["notes"] == "0"
 
@@ -249,13 +250,13 @@ def test_repeated_text_field_does_not_crash(client):
         follow_redirects=False,
     )
     assert r.status_code in (303, 422)
-    assert len(db.list_tasks()) <= 1
+    assert len(db.list_tasks(ZEKE)) <= 1
 
 
 def test_get_on_tasks_not_allowed(client):
     r = client.get("/tasks?text=sneaky")
     assert r.status_code == 405
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
 
 
 # ---------- HTML / script injection ----------
@@ -274,7 +275,7 @@ def test_html_in_text_and_notes_escaped_on_page(client):
     assert html.escape(XSS_TEXT, quote=True).replace("&#x27;", "&#39;") in page
     assert "&lt;img src=x onerror=" in page
     # Stored literally, escaping happens only at display time.
-    t = db.list_tasks()[0]
+    t = db.list_tasks(ZEKE)[0]
     assert t["text"] == XSS_TEXT
     assert t["notes"] == XSS_NOTES
 
@@ -305,7 +306,7 @@ def test_existing_tasks_escaped_on_422_rerender(client):
     assert r.status_code == 422
     assert "<script>" not in r.text
     assert "&lt;script&gt;" in r.text
-    assert len(db.list_tasks()) == 1
+    assert len(db.list_tasks(ZEKE)) == 1
 
 
 # ---------- SQL injection ----------
@@ -322,7 +323,7 @@ SQLI = [
 def test_sql_injection_stored_literally(client, payload, postgres):
     assert post_task(client, "safe first").status_code == 303
     assert post_task(client, payload, payload).status_code == 303
-    tasks = db.list_tasks()
+    tasks = db.list_tasks(ZEKE)
     assert [t["text"] for t in tasks] == ["safe first", payload]
     assert tasks[1]["notes"] == payload
     with postgres.connect("migration") as conn:
@@ -339,7 +340,7 @@ def test_sql_injection_stored_literally(client, payload, postgres):
 )
 def test_unicode_text_round_trips(client, text):
     assert post_task(client, text, text).status_code == 303
-    t = db.list_tasks()[0]
+    t = db.list_tasks(ZEKE)[0]
     assert t["text"] == text and t["notes"] == text
     assert text in client.get("/").text
 
@@ -348,7 +349,7 @@ def test_null_byte_in_text_does_not_crash(client):
     # Postgres can't store the NUL character, so it is refused up front (more in test_nul_text.py).
     r = post_task(client, "a\x00b")
     assert r.status_code == 422
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
 
 
 # ---------- rejected input saves nothing ----------
@@ -358,13 +359,13 @@ def test_rejected_after_valid_does_not_add(client):
     for bad in ["", "   ", "z" * (TEXT_MAX + 1)]:
         assert post_task(client, bad).status_code == 422
     assert post_task(client, "ok", "n" * (NOTES_MAX + 1)).status_code == 422
-    assert [t["text"] for t in db.list_tasks()] == ["good one"]
+    assert [t["text"] for t in db.list_tasks(ZEKE)] == ["good one"]
 
 
 # --- Added after review fixes: field-specific errors and capped echo-back ---
 
 def test_notes_too_long_error_names_notes_only():
-    from fastapi.testclient import TestClient
+    from tests.helpers import AuthedClient as TestClient
     from app.main import app, NOTES_MAX
     r = TestClient(app).post("/tasks", data={"text": "ok", "notes": "n" * (NOTES_MAX + 1)})
     assert r.status_code == 422
@@ -373,7 +374,7 @@ def test_notes_too_long_error_names_notes_only():
 
 
 def test_rejected_huge_input_is_not_echoed_in_full():
-    from fastapi.testclient import TestClient
+    from tests.helpers import AuthedClient as TestClient
     from app.main import app, TEXT_MAX
     r = TestClient(app).post("/tasks", data={"text": "z" * 100_000})
     assert r.status_code == 422

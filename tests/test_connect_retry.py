@@ -1,6 +1,6 @@
 """One-off tools wait for the database (DB_CONNECT_WAIT_SECONDS).
 
-create_db_users, Alembic and scripts/copy_tasks.py retry their first connection while the
+create_db_users and Alembic retry their first connection while the
 database can't be reached (no answer, refused, still starting up), pausing 3 seconds between
 attempts, as long as the pause plus one more full attempt (5 s limit) still fits inside
 DB_CONNECT_WAIT_SECONDS. Each retry prints one line to stderr, without the
@@ -466,10 +466,6 @@ def test_connect_args_set_a_time_limit_only_when_waiting():
 TOOLS = {
     "alembic": (["alembic", "upgrade", "head"], "migration", "alembic", "alembic: Could not connect"),
     "create_db_users": (["app.create_db_users"], "superuser", "create_db_users", "create_db_users: Could not connect"),
-    "copy_tasks": (
-        ["scripts.copy_tasks", "move-id-counter"], "migration", "copy_tasks",
-        "copy_tasks move-id-counter: FAILED: Could not connect",
-    ),
 }
 PASSWORD_VAR = {"migration": "DB_MIGRATION_PASSWORD", "superuser": "POSTGRES_PASSWORD"}
 
@@ -599,13 +595,6 @@ def test_create_db_users_wrong_password_is_not_retried(postgres):
     )
 
 
-def test_copy_tasks_wrong_password_is_not_retried(postgres):
-    pw = distinctive_password()
-    env = postgres.env(migration=True) | {"DB_MIGRATION_PASSWORD": pw, VAR: "60"}
-    r, elapsed = timed_run(["scripts.copy_tasks", "move-id-counter"], env)
-    assert_failed_fast_without_retry(r, elapsed, "copy_tasks", pw, postgres.migration_password)
-
-
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -634,20 +623,13 @@ def test_alembic_reachable_with_wait_set_succeeds_without_retry_lines(postgres):
     assert_no_password(r.stdout + r.stderr, postgres.migration_password)
 
 
-def test_copy_tasks_reachable_with_wait_set_succeeds_without_retry_lines(postgres):
-    env = postgres.env(migration=True) | {VAR: "60"}
-    r, _ = timed_run(["scripts.copy_tasks", "move-id-counter"], env)
-    assert r.returncode == 0, r.stderr[-2000:]
-    assert "attempt" not in r.stdout + r.stderr
-
-
 # ---------- real server that starts a few seconds late ----------
 
 def test_tools_wait_for_a_database_that_starts_late():
     """create_db_users starts first, with DB_CONNECT_WAIT_SECONDS=60, pointed at a port where
     nothing listens yet. A few seconds later a throwaway Postgres starts on that port. The tool
-    retries, then connects and creates the users. Alembic and the copy script then run with the
-    variable set and connect on the first try."""
+    retries, then connects and creates the users. Alembic then runs with the variable set and
+    connects on the first try."""
     port = free_port()
     name = f"taskforge-test-pg-{secrets.token_hex(4)}"
     super_pw, mig_pw, app_pw = (distinctive_password() for _ in range(3))
@@ -680,8 +662,7 @@ def test_tools_wait_for_a_database_that_starts_late():
         assert_no_password(out + err, super_pw, mig_pw, app_pw)
 
         mig_env = location | {"DB_MIGRATION_USER": "taskforge_migrator", "DB_MIGRATION_PASSWORD": mig_pw}
-        for args, prefix in ((["alembic", "upgrade", "head"], "alembic"),
-                             (["scripts.copy_tasks", "move-id-counter"], "copy_tasks")):
+        for args, prefix in ((["alembic", "upgrade", "head"], "alembic"),):
             r = run_tool(args, mig_env, check=False)
             assert r.returncode == 0, r.stderr[-2000:]
             assert retry_lines(r.stderr, prefix) == []

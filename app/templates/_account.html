@@ -1,0 +1,8 @@
+{#- Who is logged in, and the Log out button: on every logged-in page (SPEC 7.2 req 16). -#}
+<div class="account">
+    Logged in as <strong>{{ username }}</strong>
+    <form method="post" action="/logout" class="logout">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Log out</button>
+    </form>
+  </div>

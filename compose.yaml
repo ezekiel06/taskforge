@@ -41,7 +41,8 @@ services:
   app:
     build: .
     image: taskforge:dev
-    # 127.0.0.1: reachable from this PC only (v1 has no login).
+    # 127.0.0.1: reachable from this PC only. Logins go over plain HTTP until TLS in phase 3
+    # (SPEC.md 7.2 known limit 2), so this must never be opened to the network.
     ports:
       - "127.0.0.1:8000:8000"
     environment:
@@ -49,6 +50,19 @@ services:
       # The app gets the app user's login only.
       DB_APP_USER: ${DB_APP_USER:?set DB_APP_USER in .env}
       DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+      # Active Directory (SPEC.md 7.2 req 22). Not secrets, so they are set here, not in .env.
+      LDAP_URL: ldaps://WIN-CKNEPAOE9L0.ADlab.local
+      LDAP_DOMAIN: ADlab.local
+      LDAP_NETBIOS_DOMAIN: ADLAB
+      LDAP_SEARCH_BASE: DC=ADlab,DC=local
+      LDAP_GROUP_DN: CN=taskforge-users,CN=Users,DC=ADlab,DC=local
+      LDAP_CA_CERT_FILE: /etc/taskforge/adlab-ca.pem
+    volumes:
+      # The ADlab CA's public certificate, read-only.
+      - ./certs/adlab-ca.pem:/etc/taskforge/adlab-ca.pem:ro
+    # The domain controller's name (checked against its certificate) -> its VirtualBox address.
+    extra_hosts:
+      - "win-cknepaoe9l0.adlab.local:192.168.56.101"
     depends_on:
       db:
         condition: service_healthy

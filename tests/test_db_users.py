@@ -8,6 +8,7 @@ import psycopg
 import pytest
 
 from tests.conftest import start_postgres, stop_postgres
+from tests.fake_directory import ZEKE
 
 Denied = psycopg.errors.InsufficientPrivilege
 
@@ -45,7 +46,9 @@ def tasks_schema(server):
 # ---------- allowed: read and write task rows ----------
 
 def test_app_user_can_insert_select_update_delete(app_conn):
-    app_conn.execute("INSERT INTO tasks (text, notes, position) VALUES (%s, %s, %s)", ("first", "n", 1))
+    app_conn.execute(
+        "INSERT INTO tasks (owner, text, notes, position) VALUES (%s, %s, %s, %s)", (ZEKE, "first", "n", 1)
+    )
     (task_id,) = app_conn.execute("SELECT id FROM tasks WHERE text = 'first'").fetchone()
     assert task_id == 1  # the ID counter works (USAGE on the sequence)
     app_conn.execute("UPDATE tasks SET done = true, text = %s WHERE id = %s", ("changed", task_id))
@@ -57,9 +60,9 @@ def test_app_user_can_insert_select_update_delete(app_conn):
 def test_app_user_stores_injection_text_literally(server, app_conn):
     evil = "'); DROP TABLE tasks; --"
     html = "<script>alert(1)</script>"
-    app_conn.execute("INSERT INTO tasks (text, notes) VALUES (%s, %s)", (evil, html))
+    app_conn.execute("INSERT INTO tasks (owner, text, notes) VALUES (%s, %s, %s)", (ZEKE, evil, html))
     assert app_conn.execute("SELECT text, notes FROM tasks").fetchall() == [(evil, html)]
-    assert len(tasks_schema(server)) == 5
+    assert len(tasks_schema(server)) == 6  # id, text, notes, done, position, owner
 
 
 def test_app_user_can_read_alembic_version(app_conn):
@@ -107,15 +110,15 @@ def test_app_user_is_refused(server, app_conn, statement):
         tables = [r[0] for r in conn.execute(
             "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"
         ).fetchall()]
-        assert tables == ["alembic_version", "tasks"]
+        assert tables == ["alembic_version", "login_attempts", "login_audit", "sessions", "tasks"]
         assert conn.execute("SELECT count(*) FROM alembic_version").fetchone()[0] == 1
 
 
 def test_setval_refusal_leaves_counter_alone(app_conn):
-    app_conn.execute("INSERT INTO tasks (text) VALUES ('a')")
+    app_conn.execute("INSERT INTO tasks (owner, text) VALUES (%s, 'a')", (ZEKE,))
     with pytest.raises(Denied):
         app_conn.execute("SELECT setval(pg_get_serial_sequence('tasks', 'id'), 1000)")
-    app_conn.execute("INSERT INTO tasks (text) VALUES ('b')")
+    app_conn.execute("INSERT INTO tasks (owner, text) VALUES (%s, 'b')", (ZEKE,))
     assert [r[0] for r in app_conn.execute("SELECT id FROM tasks ORDER BY id").fetchall()] == [1, 2]
 
 

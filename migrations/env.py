@@ -10,32 +10,14 @@ from alembic import context
 from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
-from app import settings
+from app import privileges, settings
 
 # The app user gets read/write on every new table automatically (ALTER DEFAULT PRIVILEGES in
-# app/create_db_users.py), which would include Alembic's own bookkeeping table. Take write
-# access to it away from everyone but its owner. Runs after every upgrade/stamp, so it also
-# covers a bookkeeping table created by `alembic stamp` or recreated later; repeating it is harmless.
-LOCK_DOWN_ALEMBIC_VERSION = text(
-    """
-    DO $$
-    DECLARE grantee_name name;
-    BEGIN
-        IF to_regclass('alembic_version') IS NULL THEN
-            RETURN;
-        END IF;
-        FOR grantee_name IN
-            SELECT DISTINCT r.rolname
-            FROM pg_class c
-            CROSS JOIN LATERAL aclexplode(c.relacl) a
-            JOIN pg_roles r ON r.oid = a.grantee
-            WHERE c.oid = 'alembic_version'::regclass AND a.grantee <> c.relowner
-        LOOP
-            EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON alembic_version FROM %I', grantee_name);
-        END LOOP;
-    END $$
-    """
-)
+# app/create_db_users.py). app/privileges.py takes back what it must never have: any write to
+# Alembic's bookkeeping table, and changing or deleting login audit entries (SPEC 7.2 req 19).
+# Runs after every upgrade/stamp, so a backup restored with pg_restore can't bring those rights
+# back once the migrate step has run; repeating it is harmless.
+LOCK_DOWN = privileges.LOCK_DOWN
 
 if context.config.config_file_name is not None:
     fileConfig(context.config.config_file_name)
@@ -72,7 +54,7 @@ def run_online() -> None:
         context.configure(connection=connection)
         with context.begin_transaction():
             context.run_migrations()
-            connection.execute(LOCK_DOWN_ALEMBIC_VERSION)
+            connection.execute(LOCK_DOWN)
 
 
 if context.is_offline_mode():

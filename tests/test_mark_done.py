@@ -6,9 +6,10 @@ Every test starts with an empty tasks table in the throwaway Postgres (see tests
 import re
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.helpers import AuthedClient as TestClient
 
 from app import db
+from tests.fake_directory import ZEKE
 from app.main import ID_MAX, app
 
 
@@ -21,7 +22,7 @@ def client():
 def add(client, text, notes=""):
     r = client.post("/tasks", data={"text": text, "notes": notes}, follow_redirects=False)
     assert r.status_code == 303
-    return next(t["id"] for t in reversed(db.list_tasks()) if t["text"] == text)
+    return next(t["id"] for t in reversed(db.list_tasks(ZEKE)) if t["text"] == text)
 
 
 def done(client, task_id):
@@ -47,7 +48,7 @@ def completed_section(page):
 
 
 def state():
-    return [(t["id"], t["text"], t["notes"], t["done"]) for t in db.list_tasks()]
+    return [(t["id"], t["text"], t["notes"], t["done"]) for t in db.list_tasks(ZEKE)]
 
 
 def assert_redirect(r):
@@ -59,7 +60,7 @@ def assert_redirect(r):
 
 def test_new_task_starts_not_done(client):
     tid = add(client, "fresh")
-    assert db.list_tasks()[0]["done"] is False
+    assert db.list_tasks(ZEKE)[0]["done"] is False
     page = client.get("/").text
     assert "fresh" in open_section(page)
     assert completed_section(page) == ""
@@ -70,7 +71,7 @@ def test_new_task_starts_not_done(client):
 def test_mark_done_moves_to_completed(client):
     tid = add(client, "Buy milk", "2 litres")
     assert_redirect(done(client, tid))
-    assert db.list_tasks()[0]["done"] is True
+    assert db.list_tasks(ZEKE)[0]["done"] is True
     page = client.get("/").text
     assert "Buy milk" in completed_section(page)
     assert "2 litres" in completed_section(page)
@@ -88,7 +89,7 @@ def test_mark_not_done_moves_back(client):
     tid = add(client, "Walk dog")
     assert_redirect(done(client, tid))
     assert_redirect(undone(client, tid))
-    assert db.list_tasks()[0]["done"] is False
+    assert db.list_tasks(ZEKE)[0]["done"] is False
     page = client.get("/").text
     assert "Walk dog" in open_section(page)
     assert completed_section(page) == ""
@@ -101,10 +102,10 @@ def test_other_tasks_unaffected(client):
     b = add(client, "task bravo", "nb")
     c = add(client, "task charlie", "nc")
     assert_redirect(done(client, b))
-    tasks = {t["id"]: t for t in db.list_tasks()}
+    tasks = {t["id"]: t for t in db.list_tasks(ZEKE)}
     assert tasks[a]["done"] is False and tasks[c]["done"] is False
     assert tasks[b]["done"] is True
-    assert [(t["text"], t["notes"]) for t in db.list_tasks()] == [
+    assert [(t["text"], t["notes"]) for t in db.list_tasks(ZEKE)] == [
         ("task alpha", "na"), ("task bravo", "nb"), ("task charlie", "nc")
     ]
     page = client.get("/").text
@@ -150,15 +151,15 @@ def test_toggle_many_times(client):
     other = add(client, "bystander")
     for _ in range(25):
         assert_redirect(done(client, tid))
-        assert db.list_tasks()[0]["done"] is True
+        assert db.list_tasks(ZEKE)[0]["done"] is True
         assert_redirect(undone(client, tid))
-        assert db.list_tasks()[0]["done"] is False
+        assert db.list_tasks(ZEKE)[0]["done"] is False
     assert_redirect(done(client, tid))
     page = client.get("/").text
     assert "toggler" in completed_section(page)
     assert "bystander" in open_section(page)
-    assert len(db.list_tasks()) == 2
-    assert {t["id"]: t["done"] for t in db.list_tasks()} == {tid: True, other: False}
+    assert len(db.list_tasks(ZEKE)) == 2
+    assert {t["id"]: t["done"] for t in db.list_tasks(ZEKE)} == {tid: True, other: False}
 
 
 def test_mark_done_twice_is_idempotent(client):
@@ -197,7 +198,7 @@ def test_nonexistent_id_on_empty_db(client, action):
     r = client.post(f"/tasks/1/{action}", follow_redirects=False)
     assert r.status_code == 404
     assert 'role="alert"' in r.text
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
 
 
 @pytest.mark.parametrize("action", ["done", "not-done"])
@@ -299,8 +300,8 @@ def test_sql_injection_id_does_not_drop_table(client):
     for payload in ["1;DROP TABLE tasks", "1);DELETE FROM tasks;--", "1 OR 1=1"]:
         r = client.post(f"/tasks/{payload}/done", follow_redirects=False)
         assert r.status_code in (404, 422)
-    assert [t["text"] for t in db.list_tasks()] == ["survivor"]
-    assert db.list_tasks()[0]["done"] is False
+    assert [t["text"] for t in db.list_tasks(ZEKE)] == ["survivor"]
+    assert db.list_tasks(ZEKE)[0]["done"] is False
     assert client.get("/").status_code == 200
 
 
@@ -309,14 +310,14 @@ def test_body_cannot_override_path_id(client):
     b = add(client, "not target")
     r = client.post(f"/tasks/{a}/done", data={"task_id": str(b), "done": "0"}, follow_redirects=False)
     assert_redirect(r)
-    assert {t["id"]: t["done"] for t in db.list_tasks()} == {a: True, b: False}
+    assert {t["id"]: t["done"] for t in db.list_tasks(ZEKE)} == {a: True, b: False}
 
 
 def test_unknown_action_is_not_found(client):
     tid = add(client, "x")
     r = client.post(f"/tasks/{tid}/toggle", follow_redirects=False)
     assert r.status_code in (404, 405)
-    assert db.list_tasks()[0]["done"] is False
+    assert db.list_tasks(ZEKE)[0]["done"] is False
 
 
 # ---------- wrong method ----------
@@ -350,7 +351,7 @@ def test_html_escaped_in_completed_section(client):
     assert "<script>" not in page
     assert "<img" not in page
     assert "<b>bold</b>" not in page
-    t = db.list_tasks()[0]
+    t = db.list_tasks(ZEKE)[0]
     assert (t["text"], t["notes"]) == (XSS_TEXT, XSS_NOTES)
 
 
@@ -390,7 +391,7 @@ def test_done_state_persists_across_restart():
         page = c3.get("/").text
         assert "persist done" in open_section(page)
         assert "persist open" in completed_section(page)
-    assert len(db.list_tasks()) == 2
+    assert len(db.list_tasks(ZEKE)) == 2
 
 
 def test_done_written_to_database(postgres):
@@ -427,14 +428,14 @@ def test_buttons_are_plain_post_forms(client):
 # ---------- db layer directly ----------
 
 def test_set_done_returns_false_for_missing():
-    assert db.set_done(1, True) is False
-    assert db.set_done(ID_MAX, False) is False
+    assert db.set_done(ZEKE, 1, True) is False
+    assert db.set_done(ZEKE, ID_MAX, False) is False
 
 
 def test_set_done_returns_true_and_updates():
-    db.add_task("direct", "")
-    assert db.set_done(1, True) is True
-    assert db.list_tasks()[0]["done"] is True
-    assert db.set_done(1, True) is True  # same value again still counts as found
-    assert db.set_done(1, False) is True
-    assert db.list_tasks()[0]["done"] is False
+    db.add_task(ZEKE, "direct", "")
+    assert db.set_done(ZEKE, 1, True) is True
+    assert db.list_tasks(ZEKE)[0]["done"] is True
+    assert db.set_done(ZEKE, 1, True) is True  # same value again still counts as found
+    assert db.set_done(ZEKE, 1, False) is True
+    assert db.list_tasks(ZEKE)[0]["done"] is False
