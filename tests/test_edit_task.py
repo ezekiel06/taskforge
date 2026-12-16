@@ -10,9 +10,10 @@ import re
 from html.parser import HTMLParser
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.helpers import AuthedClient as TestClient
 
 from app import db
+from tests.fake_directory import ZEKE
 from app.main import ID_MAX, NOTES_MAX, TEXT_MAX, app
 
 TEXT_ERROR = f"Task text is required and must be 1-{TEXT_MAX} characters."
@@ -28,7 +29,7 @@ def client():
 def add(client, text, notes=""):
     r = client.post("/tasks", data={"text": text, "notes": notes}, follow_redirects=False)
     assert r.status_code == 303
-    return next(t["id"] for t in reversed(db.list_tasks()) if t["text"] == text)
+    return next(t["id"] for t in reversed(db.list_tasks(ZEKE)) if t["text"] == text)
 
 
 def save(client, task_id, text=None, notes=None):
@@ -41,7 +42,7 @@ def save(client, task_id, text=None, notes=None):
 
 
 def state():
-    return [(t["id"], t["text"], t["notes"], t["done"]) for t in db.list_tasks()]
+    return [(t["id"], t["text"], t["notes"], t["done"]) for t in db.list_tasks(ZEKE)]
 
 
 def assert_redirect(r):
@@ -116,7 +117,7 @@ def test_edit_page_is_filled_in(client, done):
     r = client.get(f"/tasks/{tid}/edit")
     assert r.status_code == 200
     f = parse(r.text)
-    assert f.forms == [("post", f"/tasks/{tid}/edit")]
+    assert f.forms == [("post", "/logout"), ("post", f"/tasks/{tid}/edit")]
     assert f.text_value == "Buy milk"
     assert f.notes_value == "2 litres\nsemi-skimmed"
     assert f.links == ["/"]  # Cancel
@@ -223,7 +224,7 @@ def test_save_keeps_id_and_order(client):
     a = add(client, "first")
     b = add(client, "second")
     assert_redirect(save(client, a, "first, edited"))
-    assert [t["id"] for t in db.list_tasks()] == [a, b]
+    assert [t["id"] for t in db.list_tasks(ZEKE)] == [a, b]
 
 
 def test_save_follows_redirect_to_index(client):
@@ -326,7 +327,7 @@ def test_rejected_save_reshows_edit_page_with_input(client):
     assert r.status_code == 422
     assert 'role="alert"' in r.text
     f = parse(r.text)
-    assert f.forms == [("post", f"/tasks/{tid}/edit")]
+    assert f.forms == [("post", "/logout"), ("post", f"/tasks/{tid}/edit")]
     assert f.text_value == ""
     assert f.notes_value == "my new notes"
     assert f.links == ["/"]
@@ -391,7 +392,7 @@ def test_save_deleted_task_is_404(client):
 def test_save_missing_task_with_bad_input_is_404(client):
     """A missing task is reported as missing, not as a form error on a page for a task that isn't there."""
     assert_404(save(client, 5, ""))
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
 
 
 # ---------- bad ids ----------
@@ -447,22 +448,22 @@ def test_other_methods_not_allowed(client, method):
 # ---------- db layer directly ----------
 
 def test_db_get_task():
-    assert db.get_task(1) is None
-    db.add_task("a", "n")
-    assert db.get_task(1) == {"id": 1, "text": "a", "notes": "n", "done": False}
-    assert db.get_task(ID_MAX) is None
+    assert db.get_task(ZEKE, 1) is None
+    db.add_task(ZEKE, "a", "n")
+    assert db.get_task(ZEKE, 1) == {"id": 1, "text": "a", "notes": "n", "done": False}
+    assert db.get_task(ZEKE, ID_MAX) is None
 
 
 def test_db_update_task_changes_only_that_row():
-    db.add_task("a", "")
-    db.add_task("b", "")
-    db.set_done(1, True)
-    assert db.update_task(1, "A", "notes") is True
-    assert db.get_task(1) == {"id": 1, "text": "A", "notes": "notes", "done": True}
-    assert db.get_task(2) == {"id": 2, "text": "b", "notes": "", "done": False}
+    db.add_task(ZEKE, "a", "")
+    db.add_task(ZEKE, "b", "")
+    db.set_done(ZEKE, 1, True)
+    assert db.update_task(ZEKE, 1, "A", "notes") is True
+    assert db.get_task(ZEKE, 1) == {"id": 1, "text": "A", "notes": "notes", "done": True}
+    assert db.get_task(ZEKE, 2) == {"id": 2, "text": "b", "notes": "", "done": False}
 
 
 def test_db_update_task_returns_false_for_missing():
-    assert db.update_task(1, "x", "") is False
-    assert db.update_task(ID_MAX, "x", "") is False
-    assert db.list_tasks() == []
+    assert db.update_task(ZEKE, 1, "x", "") is False
+    assert db.update_task(ZEKE, ID_MAX, "x", "") is False
+    assert db.list_tasks(ZEKE) == []

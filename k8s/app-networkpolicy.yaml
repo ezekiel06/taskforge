@@ -1,0 +1,43 @@
+# Where the app's pods may connect (SPEC.md 7.2 req 25): only DNS, Postgres and the ADlab domain
+# controller over LDAPS. Everything else going out of the app pod is blocked, including plain
+# LDAP (389) to the domain controller. k3s enforces NetworkPolicies itself.
+# Incoming traffic to the app is not changed by this rule (no Ingress policy type).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: taskforge-app-egress
+spec:
+  podSelector:
+    matchLabels:
+      app: taskforge
+  policyTypes:
+    - Egress
+  egress:
+    # Name lookups (k3s's CoreDNS in kube-system), so the app finds the taskforge-db Service.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Postgres, in this namespace.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: taskforge-db
+      ports:
+        - protocol: TCP
+          port: 5432
+    # The domain controller WIN-CKNEPAOE9L0.ADlab.local, LDAPS only.
+    - to:
+        - ipBlock:
+            cidr: 192.168.56.101/32
+      ports:
+        - protocol: TCP
+          port: 636

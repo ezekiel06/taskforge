@@ -3,6 +3,8 @@
 Not a test file (no test_ prefix), so pytest does not collect it.
 """
 import contextlib
+import http.cookiejar
+import re
 import secrets
 import socket
 import subprocess
@@ -14,6 +16,8 @@ import urllib.request
 from tests.conftest import ROOT, clean_env
 
 EXIT_TIMEOUT_S = 60
+# The real app with the fake directory (tests/fake_server.py): everything but AD is real.
+APP_MODULE = "tests.fake_server:app"
 STARTUP_TIMEOUT_S = 30
 
 
@@ -43,14 +47,14 @@ def assert_no_password(output: str, *passwords: str) -> None:
             assert form not in output, "a password appears in the output"
 
 
-def run_app_until_exit(env: dict, timeout: float = EXIT_TIMEOUT_S) -> tuple[int | None, str]:
+def run_app_until_exit(env: dict, timeout: float = EXIT_TIMEOUT_S, app_module: str = APP_MODULE) -> tuple[int | None, str]:
     """Start uvicorn with exactly these DB settings and wait for it to exit.
 
     Returns (exit code, combined stdout+stderr). If it is still running after `timeout`
     (it started successfully), it is stopped and the exit code is None.
     """
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(free_port())],
+        [sys.executable, "-m", "uvicorn", app_module, "--host", "127.0.0.1", "--port", str(free_port())],
         cwd=ROOT,
         env=clean_env() | env,
         stdout=subprocess.PIPE,
@@ -69,11 +73,11 @@ def run_app_until_exit(env: dict, timeout: float = EXIT_TIMEOUT_S) -> tuple[int 
 
 
 @contextlib.contextmanager
-def running_app(env: dict):
+def running_app(env: dict, app_module: str = APP_MODULE):
     """Run the app against the given database settings until the block ends; yields its URL."""
     port = free_port()
     proc = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        [sys.executable, "-m", "uvicorn", app_module, "--host", "127.0.0.1", "--port", str(port)],
         cwd=ROOT,
         env=clean_env() | env,
         stdout=subprocess.DEVNULL,
@@ -102,3 +106,19 @@ def running_app(env: dict):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+
+def logged_in_opener(url: str, username: str = "zeke"):
+    """A urllib opener logged in to the app at url through its real login page (fake directory).
+    Returns (opener, csrf_token) for posting forms."""
+    from tests.fake_directory import PASSWORDS
+
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    with opener.open(f"{url}/login", timeout=10) as r:
+        token = re.search(r'name="csrf_token" value="([^"]+)"', r.read().decode()).group(1)
+    body = urllib.parse.urlencode({"username": username, "password": PASSWORDS[username], "csrf_token": token})
+    with opener.open(urllib.request.Request(f"{url}/login", data=body.encode()), timeout=10) as r:
+        page = r.read().decode()  # urllib follows the 303 to the main page
+    match = re.search(r'<meta name="csrf-token" content="([^"]+)">', page)
+    assert match, "login through the real login page failed"
+    return opener, match.group(1)

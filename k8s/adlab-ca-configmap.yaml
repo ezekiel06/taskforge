@@ -1,0 +1,32 @@
+# The ADlab CA's public certificate (SPEC.md 7.2 req 22): the only authority the app trusts for
+# the domain controller's LDAPS certificate. Public, not a secret, so it lives in git.
+# Same content as certs/adlab-ca.pem (a test checks they match).
+# SHA-256 fingerprint 06:61:E3:C5:7E:9B:9E:CB:8C:7C:96:1C:32:49:34:98:14:17:D7:69:42:B7:69:25:A6:D4:CB:A4:EE:D7:3E:44
+# (issued to and by ADlab-WIN-CKNEPAOE9L0-CA; valid until 2031-12-15).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: taskforge-adlab-ca
+data:
+  adlab-ca.pem: |
+    -----BEGIN CERTIFICATE-----
+    MIIDfTCCAmWgAwIBAgIQR5CPKnOFbINNsr2tSSxiCTANBgkqhkiG9w0BAQsFADBR
+    MRUwEwYKCZImiZPyLGQBGRYFbG9jYWwxFTATBgoJkiaJk/IsZAEZFgVBRGxhYjEh
+    MB8GA1UEAxMYQURsYWItV0lOLUNLTkVQQU9FOUwwLUNBMB4XDTI2MTIxNTIxNTg1
+    M1oXDTMxMTIxNTIyMDg1MlowUTEVMBMGCgmSJomT8ixkARkWBWxvY2FsMRUwEwYK
+    CZImiZPyLGQBGRYFQURsYWIxITAfBgNVBAMTGEFEbGFiLVdJTi1DS05FUEFPRTlM
+    MC1DQTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALsXAFXBxZmg75Oa
+    I8lPVmmZLwz+/LyPyQIlMBj/TbxJfYWzMx/GU+0DOT+evTCDcxl0MuP3HE3LM0Xf
+    b6y9IdeZQopTKTqaK6zXJ/iSTbnkXh3izwWlalL9WylQXLqfB4bPNzzkw2P9YZKp
+    DidMQzBv9d0+EhtZpXY4HfiujSK5U7lHHbeuRlYN8fzgRrOpaRZhiCtBEK8AaQqS
+    rlk0DRZD8pvL+1sJMonX9H3Rk9Czg5Eslcc9R5Gx0k4p/A46DrHN1EonA+u6AnCz
+    qU07uKjKa5pWIfx9wrTiMeCoTIc9AI12EJS7lD6Xu6fKMX2BBG7sjD3zjHXETOj1
+    KZrehQkCAwEAAaNRME8wCwYDVR0PBAQDAgGGMA8GA1UdEwEB/wQFMAMBAf8wHQYD
+    VR0OBBYEFLa8hfad/g4yfDYL9EJ/lDXXEMIMMBAGCSsGAQQBgjcVAQQDAgEAMA0G
+    CSqGSIb3DQEBCwUAA4IBAQATlLtWwbM4BEGu0ZsZoj/WaywJ3Be872t5dVlHmePc
+    e9cxiJR6F4iazYqvtzV+P37D+mbnXFFhhHtD0I8JUCaFIKbX9C15Nr+qS06KXz8a
+    tL57WnFky4v41up9A0ackyF8AxoxoIZsAAluUPAB54/x6269ybqA+GQM6EP0KHIf
+    STIHyahSv0pe3cHHghM+pjOnFshyYzAf8OxFv70vR1EQGg2b0MoEuMjwqYmowc2F
+    85p8MJscXkZ5dOeiY8kdBVFA+bMJAg8RsUbkj0L5VgC8MHTl0EITX5VX41qxK/9f
+    oVK0DBzdak+Fqm4v7eMCQdHB1lzXg4mcZAYngRVRm8WD
+    -----END CERTIFICATE-----

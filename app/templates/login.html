@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Log in - taskforge</title></head>
+<body>
+  <h1>taskforge</h1>
+  {#- The same message for every refusal (SPEC 7.2 req 8). Neither the username nor the password
+      is ever put back into this page (req 10). -#}
+  {% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}
+  <form method="post" action="/login">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p>
+      <label for="username">Username</label><br>
+      <input id="username" name="username" type="text" required maxlength="20" autocomplete="username"
+             autocapitalize="none" spellcheck="false" autofocus>
+    </p>
+    <p>
+      <label for="password">Password</label><br>
+      <input id="password" name="password" type="password" required maxlength="{{ password_max }}"
+             autocomplete="current-password">
+    </p>
+    <button type="submit">Log in</button>
+  </form>
+</body>
+</html>

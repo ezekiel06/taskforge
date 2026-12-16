@@ -3,7 +3,9 @@
 <head><meta charset="utf-8"><title>Edit task - taskforge</title></head>
 <body>
   <h1>Edit task</h1>
+  {% include "_account.html" %}
   <form method="post" action="/tasks/{{ task_id }}/edit">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     {% if error %}<p role="alert" class="error">{{ error }}</p>{% endif %}
     <p>
       <label for="text">Task</label><br>

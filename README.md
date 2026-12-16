@@ -1,6 +1,7 @@
 # taskforge
 
-taskforge is a small, single-user to-do list that runs in a web browser. The app itself is
+taskforge is a small to-do list that runs in a web browser. People log in with their Active
+Directory (Windows domain) account, and each person sees only their own tasks. The app itself is
 deliberately simple: it is the test subject for the real project, a repeatable **agent-driven
 software development lifecycle** (SDLC: the steps code goes through from idea to running
 software), where AI coding agents do the building and a human approves every merge and deploy.
@@ -18,6 +19,21 @@ The written spec is [SPEC.md](SPEC.md). The rules every agent follows are in [CL
 
 ## Features
 
+- **Log in with Active Directory** (v2 phase 2, SPEC.md 7.2): only members of the AD group
+  `taskforge-users` can log in. The password is checked by the domain controller over LDAPS
+  (encrypted LDAP, the protocol apps use to talk to AD), as the person logging in: the app holds
+  no AD password of its own. Every page needs a login except the login page and `/health`.
+- **Each person sees only their own tasks.** A task belongs to the AD account that made it (its
+  permanent ID, `objectGUID`, so a renamed account keeps its tasks). Another person's task looks
+  exactly like one that doesn't exist.
+- **Sessions** end after 30 minutes without use, and 8 hours after login no matter what. A
+  **Log out** button is on every page.
+- **Login protection:** after 3 wrong passwords for one username (each less than 30 minutes after
+  the one before), the app stops asking AD for that username until 30 minutes after the last one,
+  so AD's own lockout (after 5) is never reached through the app. Every login and logout is written
+  to an **audit log** (time, username, success or failure and why; never a password), kept 90 days.
+- **CSRF protection** on every form (CSRF: another website making your browser submit this app's
+  forms while you are logged in).
 - **Add a task**: a short line of text (1 to 200 characters) plus optional notes (up to 2,000).
 - **Mark done / not done**: done tasks move to a separate "Completed" list, with their text crossed out.
 - **Edit** a task's text and notes on its own edit page (Save or Cancel).
@@ -25,7 +41,7 @@ The written spec is [SPEC.md](SPEC.md). The rules every agent follows are in [CL
 - **Reorder** open tasks by dragging and dropping them; the order is saved.
 - **Everything on one page**, with an "All tasks are done." message once every task is completed.
 - **Tasks are saved** in a Postgres database, so they survive a restart.
-- A `/health` address that answers `{"status":"ok"}`, used by the automated Docker check.
+- A `/health` address that answers `{"status":"ok"}` without a login, used by the automated Docker check.
 
 Built with Python, [FastAPI](https://fastapi.tiangolo.com/) (a web framework that also checks
 incoming data), Jinja2 templates (the server builds each HTML page), a small amount of
@@ -43,7 +59,7 @@ SPEC.md  ->  agents build on a branch  ->  CI checks on the pull request  ->  Ze
 
 ### 1. Spec
 [SPEC.md](SPEC.md) is the source of truth: features, what is out of scope, the tech stack,
-security rules and a decisions log. It is versioned (currently v1.6), and Zeke approves each new
+security rules and a decisions log. It is versioned (currently v1.8), and Zeke approves each new
 version. If a request conflicts with the spec, agents stop and ask instead of guessing.
 
 ### 2. Agents
@@ -86,7 +102,7 @@ are required checks: a pull request cannot be merged until they pass.
 | `tests` | The full `pytest` suite passes against a throwaway Postgres, including real-browser tests in headless Chromium (a browser with no visible window). |
 | `pip-audit` | No library the app or its tests use has a known security vulnerability. |
 | `gitleaks` | gitleaks finds no known kind of secret (password, key, token) in the commits it checks. |
-| `docker-build` | The Docker image builds, holds no database credentials, starts against its own throwaway Postgres, and answers `/health` with `{"status":"ok"}`. |
+| `docker-build` | The Docker image builds, holds no database credentials, starts against its own throwaway Postgres, and answers `/health` with `{"status":"ok"}` (with test AD settings and a throwaway CA), has no compiler or build headers left in it, and can load the AD library. |
 
 A separate **workflow** (a set of automatic GitHub jobs), [`weekly-audit.yml`](.github/workflows/weekly-audit.yml), re-runs the
 `pip-audit` scan every Monday, because new vulnerabilities get published for libraries even when
@@ -123,9 +139,16 @@ and pull requests where the repo shows it.
 - **The container (the running copy of the image) runs as an ordinary user, not root**, from a
   base image pinned to an exact digest (a fingerprint of one specific image). On k3s it also
   drops all extra Linux permissions, can't gain new ones, and gets no Kubernetes credentials.
-- **Reachable from this PC only.** v1 has no login, so Docker is published on `127.0.0.1` and the
-  k3s service is internal, reached only through a port-forward (a bridge that listens on this PC
-  only). Postgres is never reachable from the PC or the network: no published port in Compose,
+- **Logins checked by AD, never stored.** The password goes only to the domain controller, over
+  LDAPS with its certificate checked against the ADlab CA (never plain LDAP; the app's k3s pod can
+  only reach the DC on port 636). Empty passwords are refused before AD is asked (an empty one
+  would count as an anonymous login). Sessions are stored in Postgres as a hash of the cookie's
+  random ID, so a backup holds no usable session; the cookie is `HttpOnly` and `SameSite=Lax`.
+  The audit log can be added to but not changed or deleted by the app (only a locked-down database
+  function removes entries over 90 days old).
+- **Reachable from this PC only.** Logins go over plain HTTP until phase 3, so Docker is
+  published on `127.0.0.1` and the k3s service is internal, reached only through a port-forward (a
+  bridge that listens on this PC only). Postgres is never reachable from the PC or the network: no published port in Compose,
   and a cluster-internal address only in k3s.
 - **Postgres is fenced in on k3s.** A network rule lets only taskforge's own pods reach it, the
   two database users can't open Postgres's built-in databases, and every pod runs with the
@@ -157,7 +180,19 @@ and pull requests where the repo shows it.
        docker compose run --rm migrate
        docker compose up -d --build app
 
-Then open http://127.0.0.1:8000. Tasks live in the `pgdata` Docker volume, so they survive
+**Already had tasks locally?** The migration that adds logins deletes every existing task
+(tasks need an owner, SPEC.md 7.2). Back them up first if they matter:
+in Command Prompt in the project folder, with `docker compose up -d db` running, run this and press
+Enter. It finishes with no message and leaves `local-backup.dump` in the project folder (git
+ignores `.dump` files):
+
+    docker compose exec -T db pg_dump -U postgres -Fc taskforge > local-backup.dump
+
+Then open http://127.0.0.1:8000 and log in with your AD account (for example `zeke`). Logging in
+needs the domain controller VM running: the app reaches it as `WIN-CKNEPAOE9L0.ADlab.local` at
+192.168.56.101 (set in `compose.yaml`, with the ADlab CA certificate from
+[`certs/adlab-ca.pem`](certs/adlab-ca.pem)). Whether Docker Desktop's containers can reach the
+VirtualBox network has not been tried yet; k3s can (checked 2026-12-15). Tasks live in the `pgdata` Docker volume, so they survive
 restarts and rebuilt images (`docker compose down -v` would delete them). Stop everything with
 `docker compose down`.
 
@@ -210,7 +245,11 @@ above, and removes it at the end. It never touches the Compose database.
     pytest
 
 This runs every test, including browser tests in headless Chromium (that is why
-`playwright install chromium` is in the setup above).
+`playwright install chromium` is in the setup above). No test talks to a real domain controller:
+they use a fake AD (`tests/fake_directory.py`) that the app's real login rules run against.
+python-ldap (the AD library) has no Windows version, so on Windows `pip` skips it and the few
+tests that need it are skipped; they run in CI (Linux) and the library is checked in the image.
+The real AD is proven by the live tests in Part D of [k8s/README.md](k8s/README.md).
 
 ## Deploy to k3s
 
@@ -221,11 +260,15 @@ one-off **Jobs** (commands k3s runs once, then removes 10 minutes later) in [`k8
 
 The full numbered guide is **[k8s/README.md](k8s/README.md)**. It covers:
 
-- **Moving from SQLite to Postgres (once):** create the three passwords as Secrets without ever
-  seeing or typing them, start Postgres, create the two database users, run the migrations, stop
-  the old app, copy the tasks from the old SQLite disk (as the app user, checked task by task),
-  move Postgres's ID counter past them (as the migration user), check the copy, then start the
-  new app. The copy runs inside k3s, so no SQLite file leaves the cluster.
+- **Moving from SQLite to Postgres (once, done 2026-12-13):** create the three passwords as
+  Secrets without ever seeing or typing them, start Postgres, create the two database users, run
+  the migrations, then start the new app. The one-time task copy and its tools were removed once
+  it was done (git history keeps them).
+- **Turning on AD login (Part D, once):** back up the 2 old tasks, run the migration that deletes
+  them and adds owners, sessions and the audit log, start the new app with the ADlab CA
+  certificate (a ConfigMap) and a network rule that lets the app reach only DNS, Postgres and the
+  domain controller on port 636, then the live tests with `zeke` and `testuser2`. No new Secret is
+  needed.
 - **Backups:** a manual `pg_dump` (Postgres's export tool) to `C:\Users\zekeh\taskforge-backups`,
   outside the repo, and a restore test into a throwaway Postgres in Docker that must give the same
   task count and checksum. Also how to restore a backup into k3s. Scheduled backups come later.
@@ -246,13 +289,18 @@ move is checked (phase 1 was verified on 2026-12-13); then Zeke deletes it by ha
 
 ## Known limits
 
-- **Single user, no login.** Anyone who can reach the app can change the tasks, which is why it
-  only listens on this PC.
-- **No CSRF protection yet.** CSRF (cross-site request forgery) is another website submitting
-  this app's forms from your browser. It is required in v2, when logins arrive.
+- **Plain HTTP on this PC until phase 3** (accepted by Zeke). The password travels unencrypted
+  between the browser and the app, on this PC only (port-forward on localhost:8080, Compose on
+  127.0.0.1:8000). The app must not be opened beyond this PC until TLS is added in phase 3. The
+  session cookie is not marked `Secure` (HTTPS-only) for the same reason.
+- **Removing someone from `taskforge-users`, or disabling their account, takes effect at their
+  next login**, up to 8 hours later (accepted by Zeke): with no service account the app can't
+  re-check a logged-in user.
+- **Anyone who can reach the login page can block a username for 30 minutes** with 3 wrong
+  passwords (accepted by Zeke): the cost of stopping before AD's lockout.
 - **No request size limit.** Very large form submissions are not cut off before they fully
-  arrive. Deferred as low risk for one user.
-- **Not cloud-hosted**, and no sharing or multiple users.
+  arrive. Deferred as low risk on one PC.
+- **Not cloud-hosted**, and no sharing of tasks between people.
 - **Malformed task IDs** (letters, 0, out of range) get FastAPI's bare error response instead of
   a styled page (an accepted decision in SPEC.md). A task that doesn't exist shows the main page
   with a notice.
@@ -290,9 +338,12 @@ covered:
 - Database passwords kept out of git and out of images; Postgres not reachable from outside the
   PC or the cluster.
 
+**Phase 2: AD login** (detailed in SPEC.md section 7.2; built on branch `feature/ad-login`, not
+yet deployed): everything under "Log in with Active Directory" in Features above. Go-live and the
+live tests are Part D of [k8s/README.md](k8s/README.md).
+
 **Later phases:**
 
-- **Logins**, with **CSRF protection** added as part of them.
 - **Test and live copies** of the app, both deployed from one
   [Helm](https://helm.sh/) chart (a reusable Kubernetes install package) with two values files
   (one settings file per copy).

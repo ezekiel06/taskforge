@@ -18,6 +18,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from tests.conftest import clean_env
+from tests.fake_directory import PASSWORDS
 
 ROOT = Path(__file__).resolve().parent.parent
 STARTUP_TIMEOUT_S = 20
@@ -30,15 +31,17 @@ def _free_port() -> int:
 
 
 @pytest.fixture
-def live_server(tmp_path, postgres):
-    """Run the app in a separate process against the throwaway database; yield its base URL."""
+def live_server(tmp_path, postgres, page: Page):
+    """Run the app (with the fake directory, tests/fake_server.py) in a separate process against
+    the throwaway database, log the browser in as zeke through the real login page, and yield
+    the base URL."""
     port = _free_port()
     # Only the app user's login: not the superuser or migration passwords this process may hold.
     env = clean_env() | postgres.env(app=True)
     log_file = tmp_path / "server.log"
     with open(log_file, "wb") as log:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+            [sys.executable, "-m", "uvicorn", "tests.fake_server:app", "--host", "127.0.0.1", "--port", str(port)],
             cwd=ROOT,
             env=env,
             stdout=log,
@@ -59,6 +62,12 @@ def live_server(tmp_path, postgres):
             if time.monotonic() > deadline:
                 pytest.fail(f"server did not start in {STARTUP_TIMEOUT_S}s:\n{log_file.read_text(errors='replace')}")
             time.sleep(0.1)
+        # Log in through the real login page (SPEC 7.2); every test then starts logged in.
+        page.goto(f"{url}/login")
+        page.fill("#username", "zeke")
+        page.fill("#password", PASSWORDS["zeke"])
+        page.click("button[type=submit]")
+        expect(page.get_by_text("Logged in as")).to_be_visible()
         yield url
     finally:
         proc.terminate()
@@ -361,8 +370,13 @@ def test_refused_order_reloads_saved_order(page: Page, live_server):
     page.goto(f"{live_server}/")
     for text in ("Apple", "Banana", "Cherry"):
         add_task(page, text)
-    # Delete "Banana" behind this page's back, as another tab would.
-    page.request.post(f"{live_server}/tasks/{_task_id(page, 'Banana')}/delete")
+    # Delete "Banana" behind this page's back, as another tab would (same session, with its
+    # CSRF token, SPEC 7.2 req 17).
+    token = page.locator('meta[name="csrf-token"]').get_attribute("content")
+    deleted = page.request.post(
+        f"{live_server}/tasks/{_task_id(page, 'Banana')}/delete", headers={"X-CSRF-Token": token}, max_redirects=0
+    )
+    assert deleted.status == 303
 
     with page.expect_response(lambda r: r.url.endswith("/tasks/reorder")) as refused:
         page.locator("#tasks li", has_text="Cherry").drag_to(

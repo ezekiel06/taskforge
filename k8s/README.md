@@ -29,8 +29,14 @@ Press Enter.
 | `postgres-networkpolicy.yaml` | A network rule: inside k3s, only the app's pods and the one-off jobs' pods may reach Postgres. Every other pod is blocked (step 18 checks it). |
 | `deployment.yaml` | Runs 1 copy of the app as an ordinary user, using the image `taskforge:v2` you import below (never downloaded). It logs in to Postgres as the app user only. |
 | `service.yaml` | Gives the app a fixed address inside k3s. Not opened to your network; you reach it from this PC only (step 13). |
-| `pvc.yaml` | **The old SQLite disk (`taskforge-data`): do not delete.** It holds the tasks from before Postgres. Nothing uses it after the copy; it stays until one week after the move is checked (step 16). |
-| `jobs/*.yaml` | One-off jobs (a Job runs a command once, then stops): create the database users, run migrations (table changes), copy and check the old tasks. Each removes itself 10 minutes after it finishes, so **read its output straight away**. They are in their own folder so applying this folder never starts one by accident. |
+| `pvc.yaml` | **The old SQLite disk (`taskforge-data`): do not delete.** It holds the tasks from before Postgres. Nothing uses it any more; it stays until you delete it by hand (step 16). |
+| `adlab-ca-configmap.yaml` | The ADlab certificate authority's **public** certificate (not a secret). The app uses it to check it is really talking to your domain controller before sending a password. |
+| `app-networkpolicy.yaml` | A network rule for the app's pod: it may only look up names, reach Postgres, and reach the domain controller on port 636 (LDAPS). Everything else going out is blocked. |
+| `jobs/*.yaml` | One-off jobs (a Job runs a command once, then stops): create the database users, and run migrations (table changes). Each removes itself 10 minutes after it finishes, so **read its output straight away**. They are in their own folder so applying this folder never starts one by accident. |
+
+**Logins (Part D):** the app checks each login against your Active Directory domain controller
+(`WIN-CKNEPAOE9L0.ADlab.local`, 192.168.56.101) over LDAPS, as the person logging in. It holds **no
+AD password of its own** (no service account), so this part needs **no new Secret**.
 
 **What deleting a disk does:** k3s's default storage deletes the data together with its claim.
 Deleting `taskforge-pgdata` erases every task in Postgres; deleting `taskforge-data` erases the old
@@ -57,6 +63,11 @@ password; the other two are used only by the Postgres server and the one-off job
 ---
 
 # Part A: move from SQLite to Postgres (once)
+
+**Done on 2026-12-13.** Part A is kept because Part B and Part D send you back to some of its
+steps (1-3 build and load the image, 7 migrations, 12-13 start and open the app, 14-15 backups).
+Its task-copy steps (8-11) used tools that were removed once the copy was finished
+(SPEC.md 7.2, requirement 13); they are in git history (commit `1fdb925`) if ever needed.
 
 Steps 1-16, in order. The old app keeps running until step 8. The new version gets its own image
 name, `taskforge:v2`, so the old app's image (`taskforge:local`) is never replaced and you can go
@@ -184,45 +195,12 @@ Press Enter. Expect `deployment.apps/taskforge scaled`.
 
 Press Enter. Repeat it (press the Up arrow, then Enter) until it says `No resources found in default namespace.`
 
-## 9. Copy the tasks into Postgres (same Ubuntu window)
+## 9-11. Copy the tasks, move the ID counter, check the copy (done 2026-12-13)
 
-This reads the old SQLite file without changing it, and copies every task as the app user.
-Nothing is saved unless every copied task matches.
-
-    sudo k3s kubectl create -f jobs/copy-tasks.yaml
-
-Press Enter. Expect `job.batch/taskforge-copy-tasks created`.
-
-    sudo k3s kubectl logs -f job/taskforge-copy-tasks --pod-running-timeout=2m
-
-Press Enter. Expect `copy_tasks copy: copied N task(s); every task matches the SQLite file. Next: move-id-counter.`
-(N is your number of tasks.)
-
-## 10. Move the ID counter past the copied tasks (same Ubuntu window)
-
-New tasks get the next free ID number. This step, run as the migration user, makes sure that
-number is higher than every copied task's.
-
-    sudo k3s kubectl create -f jobs/move-id-counter.yaml
-
-Press Enter. Expect `job.batch/taskforge-move-id-counter created`.
-
-    sudo k3s kubectl logs -f job/taskforge-move-id-counter --pod-running-timeout=2m
-
-Press Enter. Expect `copy_tasks move-id-counter: ID counter moved: the next new task gets id ...`.
-
-## 11. Check the copy (same Ubuntu window)
-
-Checks the task counts match, every task matches the old file, and adding a task works (it adds a
-test task and takes it back, so nothing is left behind).
-
-    sudo k3s kubectl create -f jobs/verify-copy.yaml
-
-Press Enter. Expect `job.batch/taskforge-verify-copy created`.
-
-    sudo k3s kubectl logs -f job/taskforge-verify-copy --pod-running-timeout=2m
-
-Press Enter. Expect `copy_tasks verify: verified: N task(s) in both, every task matches, and adding a task works (test task removed).`
+These steps were done on 2026-12-13 (1 task copied and checked). The three jobs they used and
+the copy script were removed in phase 2, because tasks now need an owner and the copy could no
+longer run (SPEC.md 7.2, requirement 13).
+Git history keeps them (commit `1fdb925`). Do not repeat these steps.
 
 ### If something fails (steps 5-11)
 
@@ -240,7 +218,7 @@ says `AlreadyExists`. Wait 10 minutes, then repeat the step.
 
 Press Enter. Expect `deployment.apps/taskforge configured`, `persistentvolumeclaim/taskforge-data configured`
 (that adds its "do not delete" label and removes its general `app` label), and `unchanged` for the
-other five. (`-f .` applies this folder only, not `jobs/`.)
+rest. (`-f .` applies this folder only, not `jobs/`.)
 
 Check neither disk has an `app` label, so a delete by label can never catch it:
 
@@ -319,9 +297,10 @@ Press Enter. You should see `taskforge-<today's date and time>.dump` with a size
 
 Now take the backup's fingerprint (task count and a checksum of every task) to compare in step 15:
 
-    sudo k3s kubectl exec deploy/taskforge-db -- psql -U taskforge_app -d taskforge -At -c "SELECT count(*), md5(string_agg(concat_ws('|', id, text, notes, done, position), ',' ORDER BY id)) FROM tasks"
+    sudo k3s kubectl exec deploy/taskforge-db -- psql -U taskforge_app -d taskforge -At -c "SELECT count(*), md5(string_agg(t::text, ',' ORDER BY id)) FROM tasks t"
 
-Press Enter. It prints one line like `12|5d41402abc4b2a76b9719d911017c592`. Keep this window open.
+Press Enter. It prints one line like `12|5d41402abc4b2a76b9719d911017c592` (the checksum covers
+every column of every task, the task's owner included). Keep this window open.
 Don't change any task until step 15 is done (or make the backup again).
 
 ## 15. Test the backup: restore it into a throwaway database (PowerShell window)
@@ -357,7 +336,7 @@ Press Enter. It finishes with no message.
 
 Press Enter. It finishes with **no message**; any message means it failed (send it to Claude).
 
-    docker exec taskforge-restore-test psql -U postgres -d restore_test -At -c "SELECT count(*), md5(string_agg(concat_ws('|', id, text, notes, done, position), ',' ORDER BY id)) FROM tasks"
+    docker exec taskforge-restore-test psql -U postgres -d restore_test -At -c "SELECT count(*), md5(string_agg(t::text, ',' ORDER BY id)) FROM tasks t"
 
 Press Enter. The line it prints must be **exactly** the same as the one from step 14. If it is, the
 backup works.
@@ -376,8 +355,8 @@ after** steps 13-15 all worked, you can delete it by hand in an Ubuntu window:
     sudo k3s kubectl delete pvc taskforge-data
 
 Press Enter. That erases the old SQLite file for good. No step here ever deletes it for you.
-Then ask Claude to remove `pvc.yaml` and the two copy jobs from the repo; otherwise the next
-`apply -f .` would create a new, empty disk with the same name.
+Then ask Claude to remove `pvc.yaml` from the repo; otherwise the next `apply -f .` would create
+a new, empty disk with the same name.
 
 ---
 
@@ -422,8 +401,8 @@ Add the network rule and the system-call limit:
 
 Press Enter. Expect `networkpolicy.networking.k8s.io/taskforge-db-ingress created`,
 `deployment.apps/taskforge-db configured`, `deployment.apps/taskforge configured`, and `unchanged`
-for the other four. Postgres and the app restart; for a few seconds the app may show an error.
-(If step 17 was already done before, all seven say `unchanged` and nothing restarts; that is fine.)
+for the rest. Postgres and the app restart; for a few seconds the app may show an error.
+(If step 17 was already done before, every line says `unchanged` and nothing restarts; that is fine.)
 
     sudo k3s kubectl rollout status deployment/taskforge-db
 
@@ -503,6 +482,176 @@ add a task. It must appear. (Delete it afterwards if you like.)
 
 ---
 
+# Part D: turn on AD login (once, steps D1-D9)
+
+This puts in the version with logins (SPEC.md 7.2). From then on only members of the AD group
+`taskforge-users` can log in, and each person sees only their own tasks. **The 2 tasks in the app
+now are deleted** (your decision); step D3 backs them up first.
+
+Before you start: the domain controller VM (`WIN-CKNEPAOE9L0`) is running, and you know the
+passwords of `zeke` and `testuser2`. Nothing in this part asks you to type a password into a
+command; passwords are only ever typed into the app's login page.
+
+## D1. Build and load the new image (PowerShell and Ubuntu windows)
+
+Do steps 1, 2 and 3. Step 1 takes a few minutes longer than before: it compiles the AD library
+(python-ldap) the first time.
+
+## D2. Stop the app (Ubuntu window)
+
+Do the `cd` from the top of this page first. If the bridge from step 13 is open, close it (click
+its window, press **Ctrl+C**).
+
+    sudo k3s kubectl scale deployment/taskforge --replicas=0
+
+Press Enter. Expect `deployment.apps/taskforge scaled`.
+
+    sudo k3s kubectl get pods -l app=taskforge
+
+Press Enter. Repeat it (Up arrow, Enter) until it says `No resources found in default namespace.`
+
+## D3. Back up the tasks that are about to be deleted
+
+Do steps 14 and 15 (backup, then test it). Keep that backup: it is the only copy of the 2 old
+tasks once D4 has run.
+
+## D4. Update the tables (Ubuntu window)
+
+This adds the task owner, the sessions, the login rate limit and the login audit log, and
+deletes every existing task (they have no owner).
+
+    sudo k3s kubectl create -f jobs/migrate.yaml
+
+Press Enter. Expect `job.batch/taskforge-migrate created`.
+
+    sudo k3s kubectl logs -f job/taskforge-migrate --pod-running-timeout=2m
+
+Press Enter. The last line should be
+`Running upgrade 0001 -> 0002, AD login (SPEC.md 7.2): task owners, sessions, the login rate limit and the login audit log.`
+If it says `FAILED` or shows an error, stop and send the output to Claude.
+
+## D5. Start the app with logins (same Ubuntu window)
+
+    sudo k3s kubectl apply -f .
+
+Press Enter. Expect `configmap/taskforge-adlab-ca created`,
+`networkpolicy.networking.k8s.io/taskforge-app-egress created`, `deployment.apps/taskforge configured`,
+and `unchanged` for the other six. (`-f .` applies this folder only, not `jobs/`.)
+
+    sudo k3s kubectl rollout status deployment/taskforge
+
+Press Enter. Wait for `deployment "taskforge" successfully rolled out`. If it stays stuck, press
+**Ctrl+C**, then run this and send the output to Claude:
+
+    sudo k3s kubectl logs deployment/taskforge
+
+## D6. Check the app can reach the domain controller, and only over LDAPS (same Ubuntu window)
+
+    sudo k3s kubectl exec deploy/taskforge -- python -c "import socket; socket.create_connection(('WIN-CKNEPAOE9L0.ADlab.local', 636), 5); print('reached the domain controller on 636')"
+
+Press Enter. Expect `reached the domain controller on 636`. (An error ending in `timed out` or
+`Name or service not known` means it can't: send it to Claude.)
+
+    sudo k3s kubectl exec deploy/taskforge -- python -c "import socket; s=socket.socket(); s.settimeout(5); print('389 blocked' if s.connect_ex(('WIN-CKNEPAOE9L0.ADlab.local', 389)) else '389 OPEN')"
+
+Press Enter. After about 5 seconds expect `389 blocked`: plain LDAP is shut off by
+`app-networkpolicy.yaml`. If it says `389 OPEN`, send it to Claude.
+
+## Known limits (accepted by Zeke, SPEC.md 7.2)
+
+- **Passwords cross plain HTTP between your browser and the app, on this PC only** (the bridge
+  listens on localhost:8080). Never open the app beyond this PC until phase 3 adds TLS.
+- Removing someone from `taskforge-users` or disabling their account takes effect at their next
+  login, up to 8 hours later (the app has no AD account to re-check them with).
+- Anyone who can reach the login page can block a username for 30 minutes with 3 wrong passwords.
+
+## D7. Open it (same Ubuntu window)
+
+Do step 13 (the bridge). Leave that window open.
+
+## D8. Live tests (a browser, the bridge window, and the domain controller)
+
+Use Chrome. "Private window" below means Chrome's menu (the three dots, top right) > **New
+Incognito window**: it has its own login, so two people can be logged in at once.
+
+**AT-L1. zeke logs in.** Go to **http://localhost:8080**. You land on the login page. Type `zeke`
+and zeke's password, click **Log in**. Expect your (empty) task list and `Logged in as zeke`.
+
+**AT-L2. testuser2 can't see zeke's tasks, and the other way round.**
+1. As zeke, add a task `zeke's task`. Click its **Edit** button. The address bar now shows
+   something like `http://localhost:8080/tasks/1/edit`; copy that address. Click **Cancel**.
+2. Open a private window, go to **http://localhost:8080**, log in as `testuser2`. Expect an empty
+   list and `Logged in as testuser2`; `zeke's task` must **not** be there.
+3. In the private window, paste the copied address into the address bar and press Enter.
+   Expect `That task doesn't exist (it may have been deleted).`
+4. Still as testuser2, add a task `testuser2's task`. In zeke's window, reload the page
+   (press F5): `testuser2's task` must **not** be there.
+
+**AT-L3. Someone outside the group is refused.** On the domain controller VM: Start menu, type
+`PowerShell`, right-click "Windows PowerShell", choose **Run as administrator**, then:
+
+    Remove-ADGroupMember -Identity taskforge-users -Members testuser2 -Confirm:$false
+
+Press Enter. It finishes with no message. In the private window click **Log out**, then log in as
+testuser2 again with the right password. Expect `Username or password is wrong, or you don't have
+access.` Put testuser2 back in the group (same DC window):
+
+    Add-ADGroupMember -Identity taskforge-users -Members testuser2
+
+Press Enter. It finishes with no message.
+
+**AT-L4. The rate limit stops before AD locks the account.** In the private window, log in as
+`testuser2` with a **wrong** password three times (each time expect the same `Username or password
+is wrong...` message). The fourth time use the **right** password: still refused (the app is not
+even asking AD now). On the DC:
+
+    Get-ADUser testuser2 -Properties LockedOut, badPwdCount | Format-List LockedOut, badPwdCount
+
+Press Enter. Expect `LockedOut : False` and `badPwdCount : 3`. Wait **31 minutes** after the last
+wrong try, then type three wrong passwords again, and run the `Get-ADUser` command again:
+expect `LockedOut : False`. Wait another 31 minutes; then the right password logs testuser2 in.
+
+**AT-L5 and AT-L6. The app refuses a domain controller it can't verify.** These two change the
+app's settings for a moment and then put them back. In the Ubuntu window that is **not** the
+bridge (open a second one and do the `cd` if needed):
+
+    sudo k3s kubectl set env deployment/taskforge LDAP_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+
+Press Enter. Expect `deployment.apps/taskforge env updated`. This makes the app trust only the
+public internet authorities, not your ADlab one. Wait for it:
+
+    sudo k3s kubectl rollout status deployment/taskforge
+
+Press Enter, wait for `successfully rolled out`. The restart ends the bridge: in the bridge window
+press **Ctrl+C** if it is still open, and do step 13 again. Log in as zeke: expect
+`The login service is unavailable right now. Please try again in a few minutes.` (AT-L5 passed.)
+Now point it at the DC's address instead of its name (the certificate is for the name):
+
+    sudo k3s kubectl set env deployment/taskforge LDAP_CA_CERT_FILE=/etc/taskforge/adlab-ca/adlab-ca.pem LDAP_URL=ldaps://192.168.56.101
+
+Press Enter, then `rollout status` and the bridge again as above. Log in as zeke: expect the same
+`unavailable` message. (AT-L6 passed.) Put the real settings back:
+
+    sudo k3s kubectl apply -f deployment.yaml
+
+Press Enter. Expect `deployment.apps/taskforge configured`. Then `rollout status` and the bridge
+again, and check zeke can log in once more.
+
+**The audit log.** In an Ubuntu window that is not the bridge:
+
+    sudo k3s kubectl exec deploy/taskforge-db -- psql -U taskforge_migrator -d taskforge -c "SELECT at, event, username, success, reason FROM login_audit ORDER BY id"
+
+Press Enter. Expect one line per login try and logout above, with reasons such as
+`wrong password`, `not in group`, `rate limited` and `directory unreachable`. No column holds a
+password.
+
+## D9. If something fails
+
+Send the output to Claude. Don't use `rollout undo`: the old version can't use the updated tables.
+The 2 old tasks are in the backup from D3.
+
+---
+
 # Part B: everyday tasks
 
 ## After a code change: put the new version in
@@ -523,7 +672,12 @@ Repeat steps 14 and 15. Backups are manual for now.
 
 ## Restore a backup into k3s (replaces every current task)
 
-This throws away the tasks in Postgres now and puts back the ones in the backup. Ubuntu window:
+This throws away the tasks in Postgres now and puts back the ones in the backup. Ubuntu window.
+
+**Never restore a backup made before Part D** (such as the one from step D3) into the version
+with logins: its tasks have no owner and the restore would fail half-way. Keep it as a record
+only; ask Claude if you need something from it.
+
 
     sudo k3s kubectl scale deployment/taskforge --replicas=0
 
@@ -546,8 +700,9 @@ of this section).
 
 Press Enter. It finishes with **no message**; any message means nothing was changed (send it to Claude).
 
-Then repeat step 7 (migrations). This is required: it brings an older backup's tables up to date,
-and takes back the app user's write access to the migrations record, which a restore gives back.
+Then repeat step 7 (migrations). This is required: a restore gives the app user back rights it
+must not have, and step 7 takes them away again: writing to the migrations record, and changing
+or deleting login audit entries (SPEC.md 7.2, requirement 19).
 Then start the app again:
 
     sudo k3s kubectl scale deployment/taskforge --replicas=1

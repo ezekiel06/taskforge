@@ -24,6 +24,17 @@ import psycopg
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+# Directory settings for every test (SPEC 7.2 req 22). The CA file is the real ADlab CA's public
+# certificate; no test ever connects to a real domain controller (tests/fake_directory.py).
+CA_CERT_FILE = ROOT / "certs" / "adlab-ca.pem"
+DIRECTORY_ENV = {
+    "LDAP_URL": "ldaps://WIN-CKNEPAOE9L0.ADlab.local",
+    "LDAP_DOMAIN": "ADlab.local",
+    "LDAP_NETBIOS_DOMAIN": "ADLAB",
+    "LDAP_SEARCH_BASE": "DC=ADlab,DC=local",
+    "LDAP_GROUP_DN": "CN=taskforge-users,CN=Users,DC=ADlab,DC=local",
+    "LDAP_CA_CERT_FILE": str(CA_CERT_FILE),
+}
 # Same image, pinned to the same digest, as compose.yaml and the CI workflow (a test checks this).
 POSTGRES_IMAGE = "postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e"
 STARTUP_TIMEOUT_S = 90
@@ -67,9 +78,10 @@ class PostgresServer:
 
 
 def clean_env() -> dict:
-    """This process's environment without any database settings, as a base for subprocesses."""
-    prefixes = ("DB_", "POSTGRES_", "TEST_POSTGRES_", "TEST_DB_")
-    return {k: v for k, v in os.environ.items() if not k.startswith(prefixes)}
+    """This process's environment without any database settings, as a base for subprocesses.
+    The (non-secret) directory settings are always included."""
+    prefixes = ("DB_", "POSTGRES_", "TEST_POSTGRES_", "TEST_DB_", "LDAP_")
+    return {k: v for k, v in os.environ.items() if not k.startswith(prefixes)} | DIRECTORY_ENV
 
 
 def run_tool(args: list[str], env: dict, check: bool = True) -> subprocess.CompletedProcess:
@@ -158,9 +170,37 @@ def postgres():
         stop_postgres(server.container)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def directory_env():
+    """The directory settings, for the in-process app and every subprocess."""
+    saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("LDAP_")}
+    os.environ.update(DIRECTORY_ENV)
+    yield
+    for k in DIRECTORY_ENV:
+        os.environ.pop(k, None)
+    os.environ.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def fake_directory(monkeypatch):
+    """Every in-process app talks to a fresh fake AD (tests/fake_directory.py), never a real one."""
+    from app import main
+    from app.directory import Directory
+    from tests.fake_directory import FakeDirectory
+
+    fake = FakeDirectory()
+    monkeypatch.setattr(main, "make_directory", lambda settings: Directory(settings, connect=fake.connect))
+    if hasattr(main.app.state, "directory"):
+        del main.app.state.directory
+    yield fake
+    if hasattr(main.app.state, "directory"):
+        del main.app.state.directory
+
+
 @pytest.fixture(autouse=True)
 def empty_tasks(postgres):
-    """Every test starts with no tasks and ids counting from 1 again (done as the table owner)."""
+    """Every test starts with no tasks, sessions, login tries or audit entries, and ids counting
+    from 1 again (done as the table owner)."""
     with postgres.connect("migration") as conn:
-        conn.execute("TRUNCATE tasks RESTART IDENTITY")
+        conn.execute("TRUNCATE tasks, sessions, login_attempts, login_audit RESTART IDENTITY")
     yield

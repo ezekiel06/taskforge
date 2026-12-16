@@ -4,9 +4,10 @@ Postgres text columns can't store NUL, so the app rejects it up front, for both 
 in the task text and in the notes, and saves nothing.
 """
 import pytest
-from fastapi.testclient import TestClient
+from tests.helpers import AuthedClient as TestClient
 
 from app import db
+from tests.fake_directory import ZEKE
 from app.main import NOTES_MAX, TEXT_MAX, app
 
 NUL_TEXTS = [
@@ -39,7 +40,7 @@ def edit(client, task_id, text, notes=""):
 
 def test_text_without_nul_is_saved(client):
     assert add(client, "fine", "also fine").status_code == 303
-    assert [(t["text"], t["notes"]) for t in db.list_tasks()] == [("fine", "also fine")]
+    assert [(t["text"], t["notes"]) for t in db.list_tasks(ZEKE)] == [("fine", "also fine")]
 
 
 # ---------- add ----------
@@ -49,14 +50,14 @@ def test_add_with_nul_in_text_is_refused(client, text):
     r = add(client, text)
     assert r.status_code == 422
     assert 'role="alert"' in r.text
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
 
 
 @pytest.mark.parametrize("notes", ["\x00", "note\x00", "n" * (NOTES_MAX - 1) + "\x00"], ids=repr)
 def test_add_with_nul_in_notes_is_refused(client, notes):
     r = add(client, "good text", notes)
     assert r.status_code == 422
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []
 
 
 def test_add_nul_page_still_escapes_html(client):
@@ -69,7 +70,7 @@ def test_add_nul_page_still_escapes_html(client):
 def test_add_still_works_after_nul_refusal(client):
     assert add(client, "bad\x00").status_code == 422
     assert add(client, "good").status_code == 303
-    assert [t["text"] for t in db.list_tasks()] == ["good"]
+    assert [t["text"] for t in db.list_tasks(ZEKE)] == ["good"]
 
 
 # ---------- edit ----------
@@ -77,24 +78,24 @@ def test_add_still_works_after_nul_refusal(client):
 @pytest.fixture
 def task_id(client):
     assert add(client, "original", "original notes").status_code == 303
-    return db.list_tasks()[0]["id"]
+    return db.list_tasks(ZEKE)[0]["id"]
 
 
 @pytest.mark.parametrize("text", NUL_TEXTS, ids=repr)
 def test_edit_with_nul_in_text_is_refused(client, task_id, text):
     r = edit(client, task_id, text, "new notes")
     assert r.status_code == 422
-    assert db.get_task(task_id) == {"id": task_id, "text": "original", "notes": "original notes", "done": False}
+    assert db.get_task(ZEKE, task_id) == {"id": task_id, "text": "original", "notes": "original notes", "done": False}
 
 
 @pytest.mark.parametrize("notes", ["\x00", "note\x00", "n" * (NOTES_MAX - 1) + "\x00"], ids=repr)
 def test_edit_with_nul_in_notes_is_refused(client, task_id, notes):
     r = edit(client, task_id, "new text", notes)
     assert r.status_code == 422
-    assert db.get_task(task_id)["text"] == "original"
-    assert db.get_task(task_id)["notes"] == "original notes"
+    assert db.get_task(ZEKE, task_id)["text"] == "original"
+    assert db.get_task(ZEKE, task_id)["notes"] == "original notes"
 
 
 def test_edit_nul_on_missing_task_is_404(client):
     assert edit(client, 999, "a\x00b").status_code == 404
-    assert db.list_tasks() == []
+    assert db.list_tasks(ZEKE) == []

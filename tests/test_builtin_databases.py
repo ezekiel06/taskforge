@@ -72,7 +72,10 @@ def assert_users_still_work(server) -> None:
             assert conn.execute("SELECT current_database()").fetchone() == (server.db_name,)
     marker = f"still-works-{secrets.token_hex(4)}"
     with connect_to(server, server.db_name, "app") as conn:
-        conn.execute("INSERT INTO tasks (text, notes) VALUES (%s, %s)", (marker, "n"))
+        conn.execute(
+            "INSERT INTO tasks (owner, text, notes) VALUES (%s, %s, %s)",
+            ("5f0c2a7e-1d3b-4c8a-9e2f-0a1b2c3d4e5f", marker, "n"),
+        )
         (task_id,) = conn.execute("SELECT id FROM tasks WHERE text = %s", (marker,)).fetchone()
         conn.execute("UPDATE tasks SET done = true WHERE id = %s", (task_id,))
         assert conn.execute("SELECT done FROM tasks WHERE id = %s", (task_id,)).fetchone() == (True,)

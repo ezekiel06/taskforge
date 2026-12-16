@@ -99,7 +99,12 @@ def test_compose_app_gets_only_app_login(compose):
     app = compose["services"]["app"]
     env = app["environment"]
     assert isinstance(env, dict)
-    assert set(env) == {"DB_HOST", "DB_PORT", "DB_NAME", "DB_APP_USER", "DB_APP_PASSWORD"}
+    assert set(env) == {
+        "DB_HOST", "DB_PORT", "DB_NAME", "DB_APP_USER", "DB_APP_PASSWORD",
+        # Directory settings (SPEC 7.2 req 22): not secrets, and no AD password among them.
+        "LDAP_URL", "LDAP_DOMAIN", "LDAP_NETBIOS_DOMAIN", "LDAP_SEARCH_BASE", "LDAP_GROUP_DN", "LDAP_CA_CERT_FILE",
+    }
+    assert env["LDAP_URL"].startswith("ldaps://")
     for forbidden in ("POSTGRES_PASSWORD", "POSTGRES_PASSWORD_FILE", "DB_MIGRATION_USER", "DB_MIGRATION_PASSWORD"):
         assert forbidden not in env
     # env_file would hand the app every variable in .env, superuser password included.
@@ -129,13 +134,12 @@ def sqlite_scan_targets():
     files += sorted((ROOT / ".github" / "workflows").glob("*.yml"))
     files += sorted(p for p in (ROOT / "app").rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     this_file = ROOT / "tests" / "test_postgres_config.py"
-    # The one-time copy (scripts/copy_tasks.py) and its tests are the only code allowed to read
-    # SQLite (SPEC 7.1 requirement 1). test_k8s_manifests.py checks k8s/, which keeps the old
-    # SQLite disk until Zeke deletes it by hand (requirement 7).
+    # No code reads SQLite any more: the one-time copy was removed in phase 2 (SPEC 7.2 req 13).
+    # test_k8s_manifests.py checks k8s/, which keeps the old SQLite disk until Zeke deletes it
+    # by hand (SPEC 7.1 requirement 7).
     skip = {
         this_file,
         ROOT / "tests" / "test_k8s_manifests.py",
-        ROOT / "tests" / "test_copy_tasks.py",
     }
     files += sorted(p for p in (ROOT / "tests").glob("*.py") if p not in skip)
     return files

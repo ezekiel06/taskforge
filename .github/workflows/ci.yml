@@ -23,6 +23,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
+      # python-ldap (SPEC.md 7.2 req 23) is compiled on install: it needs a C compiler (already on
+      # the runner) and the OpenLDAP and SASL development headers.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libldap-dev libsasl2-dev
       - run: pip install -r requirements-dev.txt
       # Headless Chromium plus the Linux libraries it needs, for tests/test_browser.py.
       - run: python -m playwright install --with-deps chromium
@@ -52,6 +55,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'   # same Python as the tests job
+      # pip-audit installs requirements.txt in a scratch environment, which builds python-ldap from
+      # source (it has no prebuilt Linux package): it needs the same build headers as the tests job.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libldap-dev libsasl2-dev
       # requirements-dev.txt already includes requirements.txt; both are listed
       # on purpose so the list reads plainly.
       # Pinned to the full commit of release v1.1.0: a tag can be moved, a commit can't.
@@ -111,6 +117,21 @@ jobs:
             if grep -qF "$value" image.json history.txt; then echo "a password is in the image"; exit 1; fi
           done
           echo "no credentials found in image settings or history"
+      # SPEC.md 7.2 req 23: python-ldap's build tools stay in the build stage, never in the image.
+      - name: Check the built image has no compiler or development headers
+        run: |
+          if docker run --rm --entrypoint sh taskforge:ci -c 'command -v gcc || command -v cc || test -e /usr/include/ldap.h || test -e /usr/include/sasl || test -e /usr/include/stdio.h' ; then
+            echo "build-only packages are in the final image"; exit 1
+          fi
+          docker run --rm taskforge:ci python -c "import ldap; print('python-ldap', ldap.__version__)"
+      # The app needs directory settings and a CA file to start (SPEC.md 7.2 req 24). A throwaway,
+      # self-signed CA made for this run only; the app never contacts a domain controller at startup.
+      - name: Make a throwaway CA certificate
+        run: |
+          mkdir -p ci-ca
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=taskforge CI throwaway CA" \
+            -keyout ci-ca/key.pem -out ci-ca/ca.pem
+          chmod 644 ci-ca/ca.pem
       - run: docker network create taskforge-ci
       # Throwaway Postgres, reachable only on the job's private Docker network (no published port).
       - name: Start throwaway Postgres
@@ -147,7 +168,12 @@ jobs:
           DB_APP_PASSWORD: ${{ env.TEST_DB_APP_PASSWORD }}
         run: |
           docker run -d --name taskforge --network taskforge-ci -p 127.0.0.1:8000:8000 \
-            -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME -e DB_APP_USER -e DB_APP_PASSWORD taskforge:ci
+            -e DB_HOST=db -e DB_PORT=5432 -e DB_NAME -e DB_APP_USER -e DB_APP_PASSWORD \
+            -e LDAP_URL=ldaps://dc.ci.example.local -e LDAP_DOMAIN=ci.example.local \
+            -e LDAP_NETBIOS_DOMAIN=CIEXAMPLE -e LDAP_SEARCH_BASE=DC=ci,DC=example,DC=local \
+            -e LDAP_GROUP_DN=CN=taskforge-users,CN=Users,DC=ci,DC=example,DC=local \
+            -e LDAP_CA_CERT_FILE=/etc/taskforge/ca.pem \
+            -v "$PWD/ci-ca/ca.pem:/etc/taskforge/ca.pem:ro" taskforge:ci
       # Wait up to 30 seconds for the app to start, then require {"status":"ok"}.
       - run: |
           for i in $(seq 30); do

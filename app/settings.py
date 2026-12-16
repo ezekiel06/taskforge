@@ -19,7 +19,7 @@ from sqlalchemy.engine import URL
 
 T = TypeVar("T")
 
-# One-off tools (create_db_users, Alembic, scripts/copy_tasks.py) can wait for the database
+# One-off tools (create_db_users, Alembic) can wait for the database
 # instead of failing at once. Off (0) unless this variable is set; the k3s Jobs set it to 60,
 # because a brand-new pod is blocked by the NetworkPolicy for its first few seconds, until k3s's
 # network policy controller has added it. The app itself never waits (SPEC 7.1 req 3).

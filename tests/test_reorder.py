@@ -6,9 +6,10 @@ Every test starts with an empty tasks table in the throwaway Postgres (see tests
 """
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.helpers import AuthedClient as TestClient
 
 from app import db
+from tests.fake_directory import ZEKE
 from app.main import ID_MAX, app
 
 
@@ -21,7 +22,7 @@ def client():
 def add(client, text):
     r = client.post("/tasks", data={"text": text}, follow_redirects=False)
     assert r.status_code == 303
-    return next(t["id"] for t in reversed(db.list_tasks()) if t["text"] == text)
+    return next(t["id"] for t in reversed(db.list_tasks(ZEKE)) if t["text"] == text)
 
 
 def done(client, task_id):
@@ -33,11 +34,11 @@ def reorder(client, ids):
 
 
 def open_order():
-    return [t["text"] for t in db.list_tasks() if not t["done"]]
+    return [t["text"] for t in db.list_tasks(ZEKE) if not t["done"]]
 
 
 def done_order():
-    return [t["text"] for t in db.list_tasks() if t["done"]]
+    return [t["text"] for t in db.list_tasks(ZEKE) if t["done"]]
 
 
 @pytest.fixture
@@ -128,7 +129,7 @@ def test_mark_not_done_returns_task_to_its_place(client, three_open_tasks):
 
 def assert_refused(r, before):
     assert r.status_code == 422
-    assert db.list_tasks() == before  # nothing changed
+    assert db.list_tasks(ZEKE) == before  # nothing changed
 
 
 @pytest.mark.parametrize(
@@ -146,7 +147,7 @@ def assert_refused(r, before):
 def test_mismatched_order_is_refused(client, three_open_tasks, make_ids):
     a, b, c = three_open_tasks
     reorder(client, [b, a, c])
-    before = db.list_tasks()
+    before = db.list_tasks(ZEKE)
     r = reorder(client, make_ids(a, b, c))
     assert_refused(r, before)
     assert r.headers["content-type"].startswith("text/plain")
@@ -157,7 +158,7 @@ def test_completed_task_id_is_refused(client, three_open_tasks):
     a, b, c = three_open_tasks
     x = add(client, "x")
     done(client, x)
-    before = db.list_tasks()
+    before = db.list_tasks(ZEKE)
     assert_refused(reorder(client, [c, b, a, x]), before)
     assert_refused(reorder(client, [c, b, x]), before)
 
@@ -166,7 +167,7 @@ def test_deleted_task_id_is_refused(client, three_open_tasks):
     """An order sent from an old page that still lists a deleted task."""
     a, b, c = three_open_tasks
     assert client.post(f"/tasks/{b}/delete", follow_redirects=False).status_code == 303
-    before = db.list_tasks()
+    before = db.list_tasks(ZEKE)
     assert_refused(reorder(client, [c, b, a]), before)
     assert reorder(client, [c, a]).status_code == 204
 
@@ -186,7 +187,7 @@ def test_bad_id_is_refused(client, three_open_tasks, bad_id):
     """Ids must be whole numbers from 1 to the largest id Postgres's BIGINT can store. Text like "1",
     true/false, decimals, and empty values are refused, not converted."""
     a, b, c = three_open_tasks
-    before = db.list_tasks()
+    before = db.list_tasks(ZEKE)
     assert_refused(reorder(client, [a, b, c, bad_id]), before)
     assert_refused(reorder(client, [bad_id, b, c]), before)
 
@@ -197,22 +198,22 @@ def test_bad_id_is_refused(client, three_open_tasks, bad_id):
     ids=repr,
 )
 def test_bad_body_shape_is_refused(client, three_open_tasks, body):
-    before = db.list_tasks()
+    before = db.list_tasks(ZEKE)
     assert_refused(client.post("/tasks/reorder", json=body), before)
 
 
 def test_sql_in_ids_is_refused_and_harmless(client, three_open_tasks):
-    before = db.list_tasks()
+    before = db.list_tasks(ZEKE)
     assert_refused(reorder(client, ["1; DROP TABLE tasks"]), before)
     assert_refused(reorder(client, ["1) OR 1=1 --"]), before)
-    assert len(db.list_tasks()) == 3
+    assert len(db.list_tasks(ZEKE)) == 3
 
 
 def test_not_json_is_refused(client, three_open_tasks):
     """Only a JSON body is accepted; form data and other body types are refused.
     (Full CSRF protection is planned for v2, per SPEC.md section 2.)"""
     a, b, c = three_open_tasks
-    before = db.list_tasks()
+    before = db.list_tasks(ZEKE)
     ids = f'{{"ids": [{c}, {b}, {a}]}}'
     assert_refused(client.post("/tasks/reorder", data={"ids": [str(c), str(b), str(a)]}), before)
     assert_refused(client.post("/tasks/reorder", content=ids, headers={"content-type": "text/plain"}), before)
@@ -225,10 +226,10 @@ def test_not_json_is_refused(client, three_open_tasks):
 
 @pytest.mark.parametrize("method", ["GET", "PUT", "DELETE", "PATCH"])
 def test_other_methods_not_allowed(client, three_open_tasks, method):
-    before = db.list_tasks()
+    before = db.list_tasks(ZEKE)
     r = client.request(method, "/tasks/reorder")
     assert r.status_code == 405
-    assert db.list_tasks() == before
+    assert db.list_tasks(ZEKE) == before
 
 
 # ---------- the page ----------
@@ -253,12 +254,12 @@ def test_script_file_is_served(client):
 # ---------- db layer directly ----------
 
 def test_db_reorder_returns_false_and_changes_nothing():
-    db.add_task("a", "")
-    db.add_task("b", "")
-    before = db.list_tasks()
-    assert db.reorder_open_tasks([1]) is False
-    assert db.reorder_open_tasks([1, 2, 2]) is False
-    assert db.reorder_open_tasks([2, 1, 3]) is False
-    assert db.list_tasks() == before
-    assert db.reorder_open_tasks([2, 1]) is True
-    assert [t["text"] for t in db.list_tasks()] == ["b", "a"]
+    db.add_task(ZEKE, "a", "")
+    db.add_task(ZEKE, "b", "")
+    before = db.list_tasks(ZEKE)
+    assert db.reorder_open_tasks(ZEKE, [1]) is False
+    assert db.reorder_open_tasks(ZEKE, [1, 2, 2]) is False
+    assert db.reorder_open_tasks(ZEKE, [2, 1, 3]) is False
+    assert db.list_tasks(ZEKE) == before
+    assert db.reorder_open_tasks(ZEKE, [2, 1]) is True
+    assert [t["text"] for t in db.list_tasks(ZEKE)] == ["b", "a"]
