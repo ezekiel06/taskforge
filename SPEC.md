@@ -1,6 +1,6 @@
 # Spec: taskforge (Agentic SDLC Pilot)
 
-Status: v1.8 ready for Zeke's approval (adds section 7.2, v2 phase 2: AD login). v1.7 approved by Zeke 2026-12-13. Changes need a new version + backup.
+Status: v1.8, approved by Zeke 2026-12-15. Changes need a new version + backup.
 Purpose: a small app used to build and test a reusable, agent-driven software development lifecycle (SDLC). The app is the test subject; the pipeline is the real goal.
 
 ## 1. What the app does (v1)
@@ -114,7 +114,7 @@ Words used here:
 #### Open questions for Zeke
 None. All 14 were answered by Zeke on 2026-12-12; see the decisions log (section 9).
 
-### 7.2 v2 phase 2: AD login (ready for approval, nothing built)
+### 7.2 v2 phase 2: AD login (approved 2026-12-15, nothing built yet)
 Goal: only people in the Active Directory group `taskforge-users` can use the app, and each person sees and changes only their own tasks. Adds login, logout, session timeouts, a login rate limit, a login audit log and CSRF protection (section 2). Task features (section 1) and look otherwise stay the same. Login ships before the Helm chart work.
 
 Words used here:
@@ -297,6 +297,7 @@ None. The 6 questions of draft 2 (kept in `backups/SPEC.v1.8-draft2.md`) were an
 - v2 phase 2 cleanup: the SQLite copy script, its tests and its 3 k3s Jobs are removed in this phase; git history keeps them (Zeke, 2026-12-15)
 - v2 phase 2 usernames: letters a-z, digits, `.`, `-`, `_`, 1-20 characters; `zeke` and `testuser2` fit (Zeke, 2026-12-15)
 - v2 phase 2 order: login ships before the Helm chart work (Zeke, 2026-12-15)
+- SPEC v1.8 approved: section 7.2, v2 phase 2: AD login (Zeke, 2026-12-15)
 
 ## 10. Open questions
 None. Phase 2's questions were all answered by Zeke on 2026-12-15; see the decisions log.
