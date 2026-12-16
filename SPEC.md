@@ -1,6 +1,6 @@
 # Spec: taskforge (Agentic SDLC Pilot)
 
-Status: v1.7, approved by Zeke 2026-12-13. Changes need a new version + backup.
+Status: v1.8 DRAFT (adds section 7.2, v2 phase 2: AD login), awaiting Zeke's approval. v1.7 approved by Zeke 2026-12-13. Changes need a new version + backup.
 Purpose: a small app used to build and test a reusable, agent-driven software development lifecycle (SDLC). The app is the test subject; the pipeline is the real goal.
 
 ## 1. What the app does (v1)
@@ -243,5 +243,15 @@ Live, by hand against ADlab (Zeke or an agent with Zeke watching):
 - v2 phase 1 hardening, system calls: every k3s pod (the app, Postgres and all Jobs) runs with `seccompProfile: RuntimeDefault`, the container runtime's standard system-call filter (Zeke, 2026-12-13)
 - v2 phase 1 Job connection retry: the one-off tools (user setup, Alembic migrations, the task copy) retry their first database connection for up to `DB_CONNECT_WAIT_SECONDS` (0-600, default 0 = off); every k3s Job sets 60, because the live k3s run showed a brand-new pod is blocked by the NetworkPolicy for its first few seconds. Only "can't reach / starting up" errors are retried; a wrong password, missing user or missing database fails at once. The app never waits and still exits at startup if it can't connect (req 3). Built in PR #20 (Zeke, 2026-12-13)
 
+- v2 phase 2 login: each user sees only their own tasks (Zeke, 2026-12-15)
+- v2 phase 2 login: only members of the AD group `taskforge-users` may log in (Zeke, 2026-12-15)
+- v2 phase 2 data: the 2 existing tasks are deleted at go-live (Zeke, 2026-12-15)
+- v2 phase 2 directory: LDAPS only, never plain LDAP (Zeke, 2026-12-15)
+- v2 phase 2 sessions: 30 minutes idle and 8 hours absolute timeout, enforced server-side, plus a Log out button (Zeke, 2026-12-15)
+- v2 phase 2 rate limit: app-side login rate limit per username, in addition to AD lockout (threshold 5) (Zeke, 2026-12-15)
+- v2 phase 2 group check: uses the user's own bind; no service account (Zeke, 2026-12-15)
+- v2 phase 2 audit: login audit log with time, username, success/fail; never passwords (Zeke, 2026-12-15)
+- v2 phase 2 live test: a second account, `testuser2`, proves users cannot see each other's tasks (Zeke, 2026-12-15)
+
 ## 10. Open questions
-None.
+Phase 2 (AD login): 9 questions, listed at the end of section 7.2.
